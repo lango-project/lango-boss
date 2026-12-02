@@ -1,0 +1,9 @@
+import js "node:crypto" as crypto
+
+export schemaName(application)
+
+schemaName(application)
+    hash = crypto/createHash("sha256")
+    hash.update(application)
+    suffix = hash.digest("hex").slice(0, 32)
+    return "lango_${suffix}"

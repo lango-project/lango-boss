@@ -29,7 +29,7 @@ retryOptions(spec, base)
         retryDelay: integer(spec.retryDelay, base.retryDelay, 1, 2147483647, "retryDelay")
         retryBackoff: boolean(spec.retryBackoff, base.retryBackoff, "retryBackoff")
         retryDelayMax: integer(spec.retryDelayMax, base.retryDelayMax, 1, 2147483647, "retryDelayMax")
-        expireInSeconds: integer(spec.expireInSeconds, base.expireInSeconds, 1, 2147483, "expireInSeconds")
+        expireInSeconds: integer(spec.expireInSeconds, base.expireInSeconds, 1, 1209600, "expireInSeconds")
         failedRetentionSeconds: integer(spec.failedRetentionSeconds, base.failedRetentionSeconds, 1, 2147483647, "failedRetentionSeconds")
     }
     if result.retryDelay > result.retryDelayMax

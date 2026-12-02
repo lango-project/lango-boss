@@ -74,6 +74,7 @@ test "unknown, ambiguous or unsafe schedule declarations fail before database st
         <jobs identity="job_user"><defaults retryDelay="1.5"/></jobs>,
         <jobs identity="job_user"><defaults retryBackoff="yes"/></jobs>,
         <jobs identity="job_user"><defaults retryDelay="301"/></jobs>,
+        <jobs identity="job_user"><defaults expireInSeconds="1209601"/></jobs>,
         <jobs identity="job_user"><job path="/reports/create" cron="0 3 * * *"/></jobs>,
         <jobs identity="job_user"><job name="daily" path="/missing" cron="0 3 * * *"/></jobs>,
         <jobs identity="job_user"><job name="daily" path="/reports/create" cron="invalid"/></jobs>,

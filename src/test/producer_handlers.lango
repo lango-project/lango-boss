@@ -1,0 +1,182 @@
+import js "node:fs" as fs
+import js global Promise
+import js global Date
+import js global setTimeout
+
+export register(input)
+export handle(input)
+export jobHandle(input)
+export identity(input)
+export audit(metadata)
+
+global saved = null
+
+register(input)
+    context token
+    token.set("userId", "alice")
+    token.set("grantId", "grant-a")
+    stamp = Date/now()
+    if input.stale == true
+        stamp = 1
+    token.set("authenticatedAt", stamp)
+    if input.authorized != false
+        token.addPolicy("reports")
+    return null
+
+handle(input)
+    context queue
+    global saved
+    setSchema(input.schema)
+    if input.action == "reuse"
+        try
+            saved.send("/jobs/create", {})
+        catch error
+            return {
+                rejected: true
+            }
+        throw "A retained sender must be closed"
+    if input.action == "retain"
+        saved = queue
+        return true
+    target = "/jobs/create"
+    if input.target != null
+        target = input.target
+    if input.action == "async"
+        return chain Promise/resolve(null)
+          then(ignored)
+            capture input
+            capture target
+            return {
+                id: queue.send(target, payload(input.marker))
+            }
+    if input.action == "deny"
+        try
+            queue.send(target, {})
+        catch error
+            return {
+                rejected: true
+                state: trans_state()
+            }
+        throw "Queue admission should have failed"
+    if input.action == "none"
+        ownId = queue.send(target, payload(input.marker))
+        return {
+            id: ownId
+            state: trans_state()
+        }
+    start_trans()
+    insert(input.marker)
+    if input.action == "sqlFailure"
+        try
+            bad = SQL
+                select absent_column from producer_items
+            bad.execute()
+        catch error
+            try
+                queue.send(target, {})
+            catch rejected
+                state = trans_state()
+                rollback_trans()
+                return {
+                    rejected: true
+                    state: state
+                }
+        throw "A failed SQL transaction must not enqueue"
+    if input.action == "nestedRollback"
+        start_trans()
+    id = queue.send(target, payload(input.marker))
+    switch input.action
+      case "hold"
+          fs/writeFileSync(input.ready, id)
+          return chain waitForFile(input.release, Date/now() + 10000)
+            then(ignored)
+              capture id
+              capture input
+              if input.rollback == true
+                  rollback_trans()
+                else
+                    commit_trans()
+              return {
+                  id: id
+              }
+      case "rollback"
+          rollback_trans()
+      case "nestedRollback"
+          rollback_trans()
+          try
+              commit_trans()
+          catch error
+              return {
+                  id: id
+                  rolledBack: true
+              }
+          throw "Nested rollback must prevent commit"
+      case "throw"
+          throw "Rollback the application and queue writes"
+      else
+          commit_trans()
+    return {
+        id: id
+        state: trans_state()
+    }
+
+payload(marker)
+    return {
+        marker: marker
+        source: {
+            kind: "system"
+            identity: "admin"
+        }
+    }
+
+setSchema(schema)
+    query = SQL
+        select set_config('search_path', :schema, false)
+    query.schema = schema
+    query.execute()
+    return null
+
+insert(marker)
+    query = SQL
+        insert into producer_items (marker) values (:marker)
+    query.marker = marker
+    query.execute()
+    return null
+
+waitForFile(file, deadline)
+    if fs/existsSync(file)
+        return Promise/resolve(null)
+    if Date/now() >= deadline
+        return Promise/reject("Transaction barrier timed out")
+    pending = new Promise((resolve)
+        setTimeout(resolve, 10)
+    )
+    return chain pending
+      then(ignored)
+        capture file
+        capture deadline
+        return waitForFile(file, deadline)
+
+identity(input)
+    if input.source.kind != "system" or input.source.identity != "job_user"
+        return null
+    return {
+        identity: "job_user"
+        policies: ["reports"]
+    }
+
+audit(metadata)
+    input = from_json(metadata.input)
+    if input.audit != true
+        return null
+    context queue
+    return queue.send("/jobs/create", payload("audit-${input.marker}"))
+
+jobHandle(input)
+    context queue
+    setSchema(input.schema)
+    start_trans()
+    insert(input.marker)
+    id = queue.send("/jobs/create", payload(input.marker))
+    commit_trans()
+    return id

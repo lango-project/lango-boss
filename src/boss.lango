@@ -1,0 +1,133 @@
+import "./configuration"
+    loadConfiguration(directory)
+import "./namespace"
+    schemaName(application)
+import js "pg-boss" as pgBoss
+import js "@lango-project/lango-server" as server
+import js global Promise
+import js global Object
+import js global Math
+
+export class Boss(directory)
+    methods
+        start()
+        close()
+        configure(builder)
+        executor(settings)
+
+Boss(directory)
+    @config = loadConfiguration(directory)
+    @schema = schemaName(@config.application)
+    @state = "new"
+    @driver = null
+    @starting = null
+    @closing = null
+
+Boss:start()
+    if @state != "new"
+        return Promise/reject("Boss can only be started once")
+    @state = "starting"
+    @driver = new pgBoss/PgBoss({
+        connectionString: @config.database.connection
+        connectionTimeoutMillis: Math/min(2147483647, @config.database.connectTimeoutSeconds * 1000)
+        statement_timeout: @config.database.queryTimeoutMs
+        schema: @schema
+        max: 2
+        schedule: false
+        supervise: false
+        registerInstance: false
+        application_name: "lango-boss-producer"
+    })
+    driver = @driver
+    driver.on("error", (error)
+        context log
+        log.err("Boss PostgreSQL error: ${error.message}")
+    )
+    @starting = prepare()
+    return @starting
+
+Boss:prepare()
+    return chain @driver.start()
+      then(ignored)
+        pending = Promise/resolve(null)
+        queues = []
+        for @config.targets as target
+            if !queues.includes(target.queue)
+                queues.add(target.queue)
+                pending = prepareQueue(pending, target.queue)
+        return pending
+      then(ignored)
+        if @state != "starting"
+            throw "Boss closed during startup"
+        @state = "running"
+        return null
+      catch(error)
+        return chain @driver.stop()
+          then(ignored)
+            capture error
+            @state = "closed"
+            throw error
+
+Boss:prepareQueue(pending, name)
+    return chain pending
+      then(ignored)
+        capture name
+        return @driver.createQueue(name, {
+            policy: "standard"
+        })
+      then(ignored)
+        capture name
+        return @driver.getQueue(name)
+      then(queue)
+        if queue.policy != "standard"
+            throw "Lango Boss requires standard queues"
+        return null
+
+Boss:provider()
+    return {
+        module: "@lango-project/lango-boss/queue"
+        handler: "createQueue"
+        options: {
+            application: @config.application
+            schema: @schema
+            targets: @config.targets
+        }
+    }
+
+Boss:configure(builder)
+    if @state != "running"
+        throw "Start Boss before configuring queue submission"
+    builder.provideQueue(provider())
+    return builder
+
+Boss:executor(settings)
+    if @state != "running"
+        throw "Start Boss before creating an executor"
+    if settings == null or !is_object(settings) or is_array(settings) or settings.queueProvider != null
+        throw "Executor requires settings without a separate queue provider"
+    options = Object/assign({}, settings, {
+        queueProvider: provider()
+    })
+    return new server/Executor(@config.root, options)
+
+Boss:close()
+    if @closing != null
+        return @closing
+    if @state == "new" or @state == "closed"
+        @state = "closed"
+        return Promise/resolve(null)
+    @state = "closing"
+    pending = Promise/resolve(null)
+    if @starting != null
+        pending = @starting
+    @closing = closeAfter(pending)
+    return @closing
+
+Boss:closeAfter(pending)
+    return chain pending
+      catch(error)
+        return null
+      then(ignored)
+        return @driver.stop()
+      finally
+        @state = "closed"

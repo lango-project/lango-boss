@@ -1,0 +1,94 @@
+import js global Date
+import js global Number
+
+export createQueue(settings)
+
+class QueueSender(settings, db, token)
+    methods
+        send(path, input)
+
+createQueue(settings)
+    context db
+    context token
+    if db == null or db.parameterStyle != "postgresql"
+        throw "Lango Boss queue requires an active PostgreSQL scope"
+    return new QueueSender(settings, db, token)
+
+QueueSender(settings, db, token)
+    @settings = from_json(to_json(settings))
+    @db = db
+    @token = token
+
+QueueSender:send(path, input)
+    target = null
+    for @settings.targets as candidate
+        if candidate.path == path
+            target = candidate
+    if target == null
+        throw "Unknown job path: ${path}"
+    if input == null or !is_object(input) or is_array(input)
+        throw "Queue input must be a JSON map"
+    if target.policy != "anonymous" and !@token.hasPolicy(target.policy)
+        throw "Queue target policy rejected: ${target.policy}"
+    if target.reauthSeconds > 0
+        stamp = @token.get("authenticatedAt")
+        now = Date/now()
+        if !Number/isSafeInteger(stamp) or stamp < 0 or stamp > now or now - stamp >= target.reauthSeconds * 1000
+            throw "Queue target requires fresh authentication"
+    payload = {
+        version: 1
+        application: @settings.application
+        path: target.path
+        input: from_json(to_json(input))
+        source: source(@token)
+        failedRetentionSeconds: 604800
+    }
+    state = @db.transactionState()
+    if state != null and state != "active"
+        throw "Queue submission requires a usable transaction"
+    own = state == null
+    if own
+        @db.begin()
+    try
+        id = @db.invoke({
+            module: "@lango-project/lango-boss/transaction"
+            handler: "send"
+        }, {
+            schema: @settings.schema
+            queue: target.queue
+            payload: payload
+        })
+        if !is_string(id) or id == ""
+            throw "Queue submission did not return a job id"
+        if own
+            @db.commit()
+        return id
+    catch error
+        if own
+            try
+                @db.rollback()
+            catch rollbackError
+                context log
+                log.err("Queue transaction cleanup failed")
+        throw error
+
+source(token)
+    profile = token.get("identity")
+    if token.clientId? == null
+        if !is_string(profile) or profile == ""
+            throw "Queue submission requires a trusted source identity"
+        return {
+            kind: "system"
+            identity: profile
+        }
+    result = {
+        kind: "user"
+        clientId: token.clientId?
+    }
+    for ["userId", "grantId"] as field
+        value = token.get(field)
+        if value != null
+            if !is_string(value) or value == ""
+                throw "Queue identity references must be nonempty strings"
+            result[field] = value
+    return result

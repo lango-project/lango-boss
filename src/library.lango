@@ -1,7 +1,12 @@
 import "./configuration"
     alias configuration = loadConfiguration(directory)
+import "./boss"
+    alias BossClass = class Boss
 
 export loadConfiguration(directory)
+export global Boss
+
+global Boss = BossClass
 
 loadConfiguration(directory)
     return configuration(directory)

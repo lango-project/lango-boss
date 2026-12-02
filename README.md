@@ -2,7 +2,7 @@
 
 PostgreSQL-backed jobs and queues for Lango applications, built on pg-boss.
 
-This package is under development. The initial implementation loads and validates application configuration. Queue submission, execution, scheduling reconciliation, identity providers, and management operations are not implemented yet.
+This package is under development. Configuration validation and transaction-aware queue submission are implemented. Queue consumers, scheduling reconciliation, retry settlement, and management operations are not implemented yet. HTTP-free execution and live identity preparation are provided by Lango Server's Executor.
 
 Requires Node.js 24 or later. Source and tests are written in Lango; generated JavaScript is emitted under `dist/`.
 
@@ -78,6 +78,16 @@ The returned `database` includes credentials resolved from the environment. Do n
 npm install
 npm test
 ```
+
+See [producer integration](docs/producer.md) for `Boss.start()`, HTTP/job queue contexts, and synchronous `queue.send(path, input)`.
+
+Run the PostgreSQL integration suite against an isolated test database:
+
+```sh
+LANGO_TEST_POSTGRES='postgresql://user@127.0.0.1/test_database' npm run test:postgres
+```
+
+It creates and removes uniquely named application schemas and checks real commit/rollback visibility through a separate database connection.
 
 This initial version requires the current Lango Server implementation with `readDatabaseConfiguration`, `readJobRoutes`, and internal `<job>` support. The registry's existing 0.2.3 release does not contain these additions yet. Until the next Server release, build and install a local Server archive for development:
 

@@ -1,0 +1,21 @@
+import js "pg-boss" as pgBoss
+
+export send(db, input)
+
+send(db, input)
+    boss = new pgBoss/PgBoss({
+        db: db
+        schema: input.schema
+        migrate: false
+        supervise: false
+        schedule: false
+        registerInstance: false
+    })
+    return boss.send(input.queue, input.payload, {
+        db: db
+        retryLimit: 3
+        retryDelay: 10
+        retryBackoff: true
+        retryDelayMax: 300
+        expireInSeconds: 900
+    })

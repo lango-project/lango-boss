@@ -1,0 +1,430 @@
+import js "@lango-project/lango-boss" as api
+import js "@lango-project/lango-server" as server
+import js "pg" as pg
+import "../namespace"
+    schemaName(application)
+import js "node:fs" as fs
+import js "node:path" as path
+import js "node:crypto" as crypto
+import js "node:assert/strict" as check
+import js global process
+import js global fetch
+import js global Promise
+import js global Date
+import js global Object
+import js global setTimeout
+
+fixture()
+    if process.env.LANGO_TEST_POSTGRES == null
+        throw "Set LANGO_TEST_POSTGRES to an isolated PostgreSQL test database"
+    dir = fs/mkdtempSync(path/resolve(".test-output", "producer-"))
+    application = "@test/producer-${crypto/randomUUID()}"
+    fs/writeFileSync(path/join(dir, "package.json"), to_json({
+        name: application
+        type: "module"
+    }))
+    scope = path/join(dir, "node_modules", "@lango-project")
+    fs/mkdirSync(scope, {
+        recursive: true
+    })
+    fs/symlinkSync(process.cwd(), path/join(scope, "lango-boss"), "dir")
+    fs/symlinkSync(path/resolve("node_modules/@lango-project/lango-server"), path/join(scope, "lango-server"), "dir")
+    module = path/resolve(".test-output/producer_handlers.mjs")
+    xml = <deploy><database type="postgresql" connectionEnv="LANGO_TEST_POSTGRES"/></deploy>
+    fs/writeFileSync(path/join(dir, "deploy.xml"), "${xml}")
+    xml = <routes>
+        <job path="/jobs/create" module="${module}" handler="jobHandle" queue="reports" policy="reports"/>
+        <job path="/jobs/fresh" module="${module}" handler="jobHandle" queue="reports" policy="reports" reauthSeconds="60"/>
+    </routes>
+    fs/writeFileSync(path/join(dir, "routes.xml"), "${xml}")
+    return {
+        root: dir
+        module: module
+        application: application
+        schema: schemaName(application)
+        observer: new pg/Client({
+            connectionString: process.env.LANGO_TEST_POSTGRES
+        })
+        boss: new api/Boss(dir)
+        server: null
+        executor: null
+    }
+
+withProducer(run)
+    app = fixture()
+    return chain app.observer.connect()
+      then(ignored)
+        capture app
+        return app.boss.start()
+      then(ignored)
+        capture app
+        return app.observer.query("create table ${app.schema}.producer_items (marker text primary key)")
+      then(ignored)
+        capture app
+        builder = new server/Builder(app.root)
+        builder.configure({
+            key: "01234567890123456789012345678901"
+            port: 0
+            workers: 1
+            requestTimeoutMs: 15000
+            requestEvent: true
+            database: {
+                type: "postgresql"
+                connectionEnv: "LANGO_TEST_POSTGRES"
+            }
+        })
+        builder.endpoint({
+            path: "/send"
+            module: app.module
+            handler: "handle"
+            policy: "anonymous"
+        })
+        builder.event({
+            name: "register"
+            module: app.module
+            handler: "register"
+        })
+        builder.event({
+            name: "request"
+            module: app.module
+            handler: "audit"
+        })
+        app.boss.configure(builder)
+        app.server = builder.build()
+        return app.server.start()
+      then(address)
+        capture app
+        capture run
+        app.address = address
+        return run(app)
+      finally
+        capture app
+        if app.executor != null
+            return app.executor.close()
+        return null
+      finally
+        capture app
+        if app.server != null
+            return app.server.close()
+        return null
+      finally
+        capture app
+        return app.boss.close()
+      finally
+        capture app
+        return app.observer.query("drop schema if exists ${app.schema} cascade")
+      finally
+        capture app
+        return app.observer.end()
+      finally
+        capture app
+        capture fs
+        fs/rmSync(app.root, {
+            recursive: true
+            force: true
+        })
+
+call(app, input)
+    input.schema = app.schema
+    return chain fetch("http://127.0.0.1:${app.address.port}/send", {
+        method: "POST"
+        headers: {
+            "content-type": "application/json"
+        }
+        body: to_json(input)
+    })
+      then(res)
+        return chain res.json()
+          then(body)
+            capture res
+            return {
+                status: res.status
+                body: body
+            }
+
+rows(app, marker)
+    return chain app.observer.query("select data, retry_limit, retry_delay, retry_backoff, retry_delay_max, expire_seconds from ${app.schema}.job where data->'input'->>'marker' = $1", [marker])
+      then(result)
+        return result.rows
+
+itemCount(app, marker)
+    return chain app.observer.query("select count(*)::integer as total from ${app.schema}.producer_items where marker = $1", [marker])
+      then(result)
+        item = result.rows[0]
+        return item.total
+
+waitForFile(file, deadline)
+    if fs/existsSync(file)
+        return Promise/resolve(null)
+    if Date/now() > deadline
+        return Promise/reject("Producer did not reach transaction barrier")
+    pending = new Promise((resolve)
+        setTimeout(resolve, 10)
+    )
+    return chain pending
+      then(ignored)
+        capture file
+        capture deadline
+        return waitForFile(file, deadline)
+
+test "queue submission uses the caller's actual PostgreSQL transaction and hides uncommitted jobs"
+    run = (app)
+        capture path
+        ready = path/join(app.root, "ready")
+        release = path/join(app.root, "release")
+        pending = call(app, {
+            action: "hold"
+            marker: "atomic"
+            ready: ready
+            release: release
+        })
+        return chain waitForFile(ready, Date/now() + 10000)
+          then(ignored)
+            capture app
+            return rows(app, "atomic")
+          then(found)
+            capture app
+            assert found.length == 0
+            return itemCount(app, "atomic")
+          then(total)
+            capture fs
+            capture release
+            capture pending
+            assert total == 0
+            fs/writeFileSync(release, "release")
+            return pending
+          then(result)
+            capture app
+            assert result.status == 200
+            assert is_string(result.body.id)
+            return rows(app, "atomic")
+          then(found)
+            capture app
+            assert found.length == 1
+            row = found[0]
+            assert row.retry_limit == 3
+            assert row.retry_delay == 10
+            assert row.retry_backoff
+            assert row.retry_delay_max == 300
+            assert row.expire_seconds == 900
+            assert row.data.application == app.application
+            assert row.data.path == "/jobs/create"
+            assert row.data.source.kind == "user"
+            assert row.data.source.userId == "alice"
+            assert row.data.source.grantId == "grant-a"
+            assert is_string(row.data.source.clientId)
+            assert row.data.input.source.identity == "admin"
+            text = to_json(row.data.source)
+            assert !text.includes("authenticatedAt")
+            assert !text.includes("cookie")
+            assert !text.includes("clientProof")
+            assert !text.includes("auth")
+            return itemCount(app, "atomic")
+          then(total)
+            assert total == 1
+    return withProducer(run)
+
+test "rollback, nested rollback and handler errors remove both application and queue writes"
+    run = (app)
+        return chain call(app, {
+            action: "rollback"
+            marker: "rolled"
+        })
+          then(result)
+            capture app
+            assert result.status == 200
+            return rows(app, "rolled")
+          then(found)
+            capture app
+            assert found.length == 0
+            return itemCount(app, "rolled")
+          then(total)
+            capture app
+            assert total == 0
+            return call(app, {
+                action: "nestedRollback"
+                marker: "nested"
+            })
+          then(result)
+            capture app
+            assert result.body.rolledBack
+            return rows(app, "nested")
+          then(found)
+            capture app
+            assert found.length == 0
+            return itemCount(app, "nested")
+          then(total)
+            capture app
+            assert total == 0
+            return call(app, {
+                action: "throw"
+                marker: "thrown"
+            })
+          then(result)
+            capture app
+            assert result.status == 500
+            return rows(app, "thrown")
+          then(found)
+            capture app
+            assert found.length == 0
+            return itemCount(app, "thrown")
+          then(total)
+            assert total == 0
+    return withProducer(run)
+
+test "transaction-free sending commits its own transaction and rejects stale scope and invalid admission"
+    run = (app)
+        return chain call(app, {
+            action: "none"
+            marker: "own"
+        })
+          then(result)
+            capture app
+            assert result.status == 200
+            assert result.body.state == null
+            return rows(app, "own")
+          then(found)
+            capture app
+            assert found.length == 1
+            return call(app, {
+                action: "async"
+                marker: "callback"
+                audit: true
+            })
+          then(result)
+            capture app
+            assert result.status == 200
+            return rows(app, "audit-callback")
+          then(found)
+            capture app
+            assert found.length == 1
+            return rows(app, "callback")
+          then(found)
+            capture app
+            assert found.length == 1
+            return call(app, {
+                action: "retain"
+            })
+          then(result)
+            capture app
+            assert result.status == 200
+            return call(app, {
+                action: "reuse"
+            })
+          then(result)
+            capture app
+            assert result.body.rejected
+            return call(app, {
+                action: "deny"
+                authorized: false
+            })
+          then(result)
+            capture app
+            assert result.body.rejected
+            assert result.body.state == null
+            return call(app, {
+                action: "deny"
+                target: "/jobs/fresh"
+                stale: true
+            })
+          then(result)
+            capture app
+            assert result.body.rejected
+            return call(app, {
+                action: "deny"
+                target: "/unknown"
+            })
+          then(result)
+            capture app
+            assert result.body.rejected
+            return call(app, {
+                action: "sqlFailure"
+                marker: "failed"
+            })
+          then(result)
+            capture app
+            assert result.body.rejected
+            assert result.body.state == "failed"
+            return rows(app, "failed")
+          then(found)
+            assert found.length == 0
+    return withProducer(run)
+
+test "an internal job can enqueue within its SQL transaction using the current system identity"
+    run = (app)
+        app.executor = app.boss.executor({
+            identity: {
+                module: app.module
+                handler: "identity"
+            }
+            workers: 1
+        })
+        return chain app.executor.start()
+          then(ignored)
+            capture app
+            return app.executor.execute({
+                id: "parent-job"
+                path: "/jobs/create"
+                input: {
+                    schema: app.schema
+                    marker: "child"
+                }
+                source: {
+                    kind: "system"
+                    identity: "job_user"
+                }
+            })
+          then(id)
+            capture app
+            assert is_string(id)
+            return rows(app, "child")
+          then(found)
+            capture app
+            assert found.length == 1
+            row = found[0]
+            assert row.data.source.kind == "system"
+            assert row.data.source.identity == "job_user"
+            assert !Object/hasOwn(row.data.source, "clientId")
+            return itemCount(app, "child")
+          then(total)
+            assert total == 1
+    return withProducer(run)
+
+test "applications sharing a database and queue names use separate job schemas"
+    run = (app)
+        other = fixture()
+        return chain other.boss.start()
+          then(ignored)
+            capture app
+            return call(app, {
+                action: "none"
+                marker: "isolated"
+            })
+          then(result)
+            capture app
+            assert result.status == 200
+            return rows(app, "isolated")
+          then(found)
+            capture app
+            capture other
+            assert found.length == 1
+            assert app.schema != other.schema
+            return app.observer.query("select count(*)::integer as total from ${other.schema}.job")
+          then(result)
+            item = result.rows[0]
+            assert item.total == 0
+          finally
+            capture other
+            return other.boss.close()
+          finally
+            capture app
+            capture other
+            return app.observer.query("drop schema if exists ${other.schema} cascade")
+          finally
+            capture other
+            capture fs
+            fs/rmSync(other.root, {
+                recursive: true
+                force: true
+            })
+    return withProducer(run)

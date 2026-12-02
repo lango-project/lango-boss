@@ -11,7 +11,9 @@
     "node": ">=24"
   },
   "exports": {
-    ".": "./dist/library.mjs"
+    ".": "./dist/library.mjs",
+    "./queue": "./dist/queue.mjs",
+    "./transaction": "./dist/transaction.mjs"
   },
   "lango": {
     "source": "src/library.lango",
@@ -29,9 +31,10 @@
     "NOTICE"
   ],
   "scripts": {
-    "build": "lango run tools/clean.lango && lango build src/library.lango --out dist/library.mjs && lango build src/cli.lango --out dist/cli.mjs --executable",
+    "build": "lango run tools/clean.lango && lango build src/library.lango --out dist/library.mjs && lango build src/queue.lango --out dist/queue.mjs && lango build src/transaction.lango --out dist/transaction.mjs && lango build src/cli.lango --out dist/cli.mjs --executable",
     "test": "npm run build && lango test src/test/configuration.lango --build-dir .test-output/configuration",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "test:postgres": "npm run build && lango build src/test/producer_handlers.lango --out .test-output/producer_handlers.mjs && lango test src/test/producer.lango --build-dir .test-output/producer"
   },
   "dependencies": {
     "@lango-project/lango-server": "^0.2.3",
@@ -39,6 +42,7 @@
     "pg-boss": "12.40.1"
   },
   "devDependencies": {
-    "@lango-project/lango-js": "^0.1.18"
+    "@lango-project/lango-js": "^0.1.18",
+    "pg": "^8.23.1"
   }
 }
