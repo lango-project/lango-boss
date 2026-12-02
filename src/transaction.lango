@@ -19,4 +19,5 @@ send(db, input)
         retryDelayMax: 300
         expireInSeconds: 900
         heartbeatSeconds: 30
+        deleteAfterSeconds: 0
     })

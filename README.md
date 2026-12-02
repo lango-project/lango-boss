@@ -2,7 +2,7 @@
 
 PostgreSQL-backed jobs and queues for Lango applications, built on pg-boss.
 
-This package is under development. Configuration validation, transaction-aware queue submission, worker consumption with retry/terminal settlement, and revision-controlled scheduling are implemented. Custom failed-job retention and management operations are not implemented yet. HTTP-free execution and live identity preparation use Lango Server's Executor.
+This package is under development. Configuration validation, transaction-aware queue submission, worker consumption with retry/terminal settlement, revision-controlled scheduling, and terminal-job retention cleanup are implemented. Management operations are not implemented yet. HTTP-free execution and live identity preparation use Lango Server's Executor.
 
 Requires Node.js 24 or later. Source and tests are written in Lango; generated JavaScript is emitted under `dist/`.
 
@@ -88,6 +88,8 @@ See [worker execution](docs/worker.md) for embedding a consumer or running it in
 ```sh
 lango-boss worker /path/to/application --identity-module @app/identity --identity-handler resolveExecutionIdentity
 ```
+
+See [retention cleanup](docs/retention.md) for failed-job expiry, cleanup intervals, and concurrency behavior. Cleanup runs with Worker, including when there is no `jobs.xml`.
 
 Run the PostgreSQL integration suite against an isolated test database:
 

@@ -1,0 +1,386 @@
+import js "@lango-project/lango-boss" as api
+import js "pg-boss" as pgBoss
+import js "pg" as pg
+import "../configuration"
+    loadConfiguration(directory)
+import "../retention"
+    cleanRecords(config, batchSize)
+import "../namespace"
+    schemaName(application)
+    scheduleKey(application, name)
+import js "node:fs" as fs
+import js "node:path" as path
+import js "node:crypto" as crypto
+import js "node:assert/strict" as check
+import js global process
+import js global Promise
+import js global Date
+import js global URL
+import js global setTimeout
+
+makeFixture(clock)
+    connection = process.env.LANGO_TEST_POSTGRES
+    if connection == null
+        throw "Set LANGO_TEST_POSTGRES to an isolated PostgreSQL test database"
+    dir = fs/mkdtempSync(path/resolve(".test-output", "schedules-"))
+    application = "@test/schedules-${crypto/randomUUID()}"
+    schema = schemaName(application)
+    fs/writeFileSync(path/join(dir, "package.json"), to_json({
+        name: application
+        type: "module"
+    }))
+    scope = path/join(dir, "node_modules", "@lango-project")
+    fs/mkdirSync(scope, {
+        recursive: true
+    })
+    fs/symlinkSync(process.cwd(), path/join(scope, "lango-boss"), "dir")
+    fs/symlinkSync(path/resolve("node_modules/@lango-project/lango-server"), path/join(scope, "lango-server"), "dir")
+    address = new URL(connection)
+    address.searchParams.set("options", "-c search_path=${schema}")
+    if clock != null
+        address.searchParams.set("options", "-c search_path=${schema} -c pgboss.test_clock=on")
+    process.env.LANGO_SCHEDULE_TEST_CONNECTION = address.toString()
+    module = path/resolve(".test-output/schedule_handlers.mjs")
+    xml = <deploy>
+        <database type="postgresql" connectionEnv="LANGO_SCHEDULE_TEST_CONNECTION"/>
+        <jwt keysFile="./http-only-keys.json"/>
+    </deploy>
+    fs/writeFileSync(path/join(dir, "deploy.xml"), "${xml}")
+    xml = <routes>
+        <job path="/run" module="${module}" handler="handle" queue="reports" policy="reports"/>
+        <job path="/other" module="${module}" handler="handle" queue="other" policy="reports"/>
+    </routes>
+    fs/writeFileSync(path/join(dir, "routes.xml"), "${xml}")
+    settings = {
+        connectionString: connection
+        schema: schema
+        schedule: clock != null
+        supervise: false
+        registerInstance: false
+        cronMonitorIntervalSeconds: 1
+    }
+    if clock != null
+        settings.clock = clock
+    return {
+        root: dir
+        application: application
+        schema: schema
+        module: module
+        client: new pg/Client({
+            connectionString: connection
+        })
+        driver: new pgBoss/PgBoss(settings)
+        workers: []
+    }
+
+withFixture(run, clock = null)
+    app = makeFixture(clock)
+    return chain app.client.connect()
+      then(ignored)
+        capture app
+        return app.driver.start()
+      then(ignored)
+        capture app
+        return app.driver.createQueue("reports")
+      then(ignored)
+        capture app
+        return app.driver.createQueue("other")
+      then(ignored)
+        capture app
+        return app.client.query("create table ${app.schema}.schedule_runs (job_id text primary key, marker text, profile text)")
+      then(ignored)
+        capture app
+        capture run
+        return run(app)
+      finally
+        capture app
+        stops = []
+        for app.workers as worker
+            stops.add(worker.close())
+        return Promise/all(stops)
+      finally
+        capture app
+        return app.driver.stop()
+      finally
+        capture app
+        return app.client.query("drop schema if exists ${app.schema} cascade")
+      finally
+        capture app
+        return app.client.end()
+      finally
+        capture app
+        capture fs
+        fs/rmSync(app.root, {
+            recursive: true
+            force: true
+        })
+
+store(app, marker, state, age, retention = 1, application = null, deletion = 0)
+    if application == null
+        application = app.application
+    payload = {
+        version: 1
+        application: application
+        path: "/run"
+        input: {
+            marker: marker
+        }
+        source: {
+            kind: "system"
+            identity: "job_user"
+        }
+        failedRetentionSeconds: retention
+    }
+    return chain app.driver.send("reports", payload, {
+        retryLimit: 0
+        deleteAfterSeconds: deletion
+    })
+      then(id)
+        capture app
+        capture state
+        capture age
+        return app.client.query("update ${app.schema}.job set state = $2::${app.schema}.job_state, completed_on = now() - $3::numeric * interval '1 second' where id = $1 returning id", [id, state, age])
+      then(result)
+        row = result.rows[0]
+        return row.id
+
+clean(app, batchSize = 1000)
+    return cleanRecords(loadConfiguration(app.root), batchSize)
+
+markers(app)
+    return chain app.client.query("select data->'input'->>'marker' as marker from ${app.schema}.job order by marker")
+      then(result)
+        values = []
+        for result.rows as row
+            values.add(row.marker)
+        return values
+
+startWorker(app)
+    worker = new api/Worker(app.root, {
+        identity: {
+            module: app.module
+            handler: "identity"
+        }
+        workers: 1
+        cleanupIntervalSeconds: 1
+        cleanupBatchSize: 2
+    })
+    app.workers.add(worker)
+    return worker.start()
+
+waitRemoved(app, id, deadline = null)
+    if deadline == null
+        deadline = Date/now() + 10000
+    return chain app.client.query("select id from ${app.schema}.job where id = $1", [id])
+      then(result)
+        capture deadline
+        if result.rows.length == 0
+            return null
+        if Date/now() > deadline
+            throw "Timed out waiting for retention cleanup"
+        pending = new Promise((resolve)
+            setTimeout(resolve, 25)
+        )
+        return chain pending
+          then(ignored)
+            capture app
+            capture id
+            capture deadline
+            return waitRemoved(app, id, deadline)
+
+test "cleanup applies failed TTL from completion and preserves other states and foreign jobs"
+    run = (app)
+        return chain store(app, "expired", "failed", 10)
+          then(ignored)
+            capture app
+            return store(app, "long", "failed", 691200, 2592000)
+          then(ignored)
+            capture app
+            return store(app, "recent", "failed", 0, 604800)
+          then(ignored)
+            capture app
+            return store(app, "active", "active", 691200)
+          then(ignored)
+            capture app
+            return store(app, "retry", "retry", 691200)
+          then(ignored)
+            capture app
+            return store(app, "created", "created", 691200)
+          then(ignored)
+            capture app
+            return store(app, "foreign", "failed", 691200, 1, "@another/application")
+          then(ignored)
+            capture app
+            return store(app, "success", "completed", 172800)
+          then(ignored)
+            capture app
+            return store(app, "old-success", "completed", 691200, 2592000)
+          then(ignored)
+            capture app
+            return store(app, "old-cancel", "cancelled", 691200)
+          then(ignored)
+            capture app
+            return clean(app)
+          then(count)
+            capture app
+            assert count == 3
+            return markers(app)
+          then(values)
+            capture check
+            check/deepEqual(values, ["active", "created", "foreign", "long", "recent", "retry", "success"])
+    return withFixture(run)
+
+test "invalid retention metadata safely falls back to seven days"
+    run = (app)
+        return chain store(app, "text-old", "failed", 691200, "not-a-number")
+          then(ignored)
+            capture app
+            return store(app, "text-recent", "failed", 172800, "1")
+          then(ignored)
+            capture app
+            return store(app, "fraction-recent", "failed", 172800, 1.5)
+          then(ignored)
+            capture app
+            return store(app, "negative-old", "failed", 691200, -1)
+          then(ignored)
+            capture app
+            return store(app, "oversized-recent", "failed", 172800, 2147483648)
+          then(ignored)
+            capture app
+            return clean(app)
+          then(count)
+            capture app
+            assert count == 2
+            return markers(app)
+          then(values)
+            capture check
+            check/deepEqual(values, ["fraction-recent", "oversized-recent", "text-recent"])
+    return withFixture(run)
+
+test "bounded concurrent cleanup passes remove each expired job only once"
+    run = (app)
+        return chain store(app, "one", "failed", 10)
+          then(ignored)
+            capture app
+            return store(app, "two", "failed", 10)
+          then(ignored)
+            capture app
+            return store(app, "three", "failed", 10)
+          then(ignored)
+            capture app
+            return store(app, "four", "failed", 10)
+          then(ignored)
+            capture app
+            return clean(app, 1)
+          then(count)
+            capture app
+            assert count == 1
+            return Promise/all([clean(app, 2), clean(app, 2)])
+          then(counts)
+            capture app
+            assert counts[0] + counts[1] == 3
+            assert counts[0] <= 2 and counts[1] <= 2
+            return markers(app)
+          then(values)
+            assert values.length == 0
+    return withFixture(run)
+
+test "a concurrent retry keeps its job and row locks do not block a cleanup pass"
+    run = (app)
+        app.lock = new pg/Client({
+            connectionString: process.env.LANGO_TEST_POSTGRES
+        })
+        return chain app.lock.connect()
+          then(ignored)
+            capture app
+            return store(app, "retried", "failed", 10)
+          then(id)
+            capture app
+            app.lockedId = id
+            return app.lock.query("begin")
+          then(ignored)
+            capture app
+            return app.lock.query("update ${app.schema}.job set state = 'created', completed_on = null where id = $1", [app.lockedId])
+          then(ignored)
+            capture app
+            return clean(app)
+          then(count)
+            capture app
+            assert count == 0
+            return app.lock.query("commit")
+          then(ignored)
+            capture app
+            return clean(app)
+          then(count)
+            capture app
+            assert count == 0
+            return markers(app)
+          then(values)
+            assert values.length == 1
+          finally
+            capture app
+            return app.lock.end()
+    return withFixture(run)
+
+test "worker protects long failed retention before supervision and runs periodic cleanup"
+    run = (app)
+        return chain store(app, "long", "failed", 691200, 2592000, null, 604800)
+          then(id)
+            capture app
+            app.longId = id
+            return startWorker(app)
+          then(ignored)
+            capture app
+            return app.client.query("select deletion_seconds from ${app.schema}.job where id = $1", [app.longId])
+          then(result)
+            capture app
+            row = result.rows[0]
+            assert row.deletion_seconds == 0
+            return store(app, "periodic", "failed", 10)
+          then(id)
+            capture app
+            return waitRemoved(app, id)
+          then(ignored)
+            capture app
+            return app.workers[0].close()
+          then(ignored)
+            capture app
+            return store(app, "after-close", "failed", 10)
+          then(ignored)
+            pending = new Promise((resolve)
+                setTimeout(resolve, 1200)
+            )
+            return pending
+          then(ignored)
+            capture app
+            return markers(app)
+          then(values)
+            capture check
+            check/deepEqual(values, ["after-close", "long"])
+    return withFixture(run)
+
+test "a synchronous periodic setup error is logged and the next pass recovers"
+    run = (app)
+        return chain startWorker(app)
+          then(ignored)
+            capture app
+            capture fs
+            capture path
+            file = path/join(app.root, "deploy.xml")
+            app.deployment = fs/readFileSync(file, "utf8")
+            fs/writeFileSync(file, "intentionally malformed deployment")
+            pending = new Promise((resolve)
+                setTimeout(resolve, 1300)
+            )
+            return pending
+          then(ignored)
+            capture app
+            capture fs
+            capture path
+            fs/writeFileSync(path/join(app.root, "deploy.xml"), app.deployment)
+            return store(app, "recovery", "failed", 10)
+          then(id)
+            capture app
+            return waitRemoved(app, id)
+    return withFixture(run)
+

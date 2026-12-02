@@ -31,7 +31,7 @@ The exact job path must be registered in `routes.xml`. Its module, handler, queu
 | Job `precision` | `minute` | `minute` or `second`. Use `second` for schedules requiring every-second evaluation. |
 | Job `enabled` | `true` | Disabled jobs remain defined but have no active native schedule. |
 
-Retry/expiration/failed-retention fields may appear in `<defaults>` or on a job. Per-job values override defaults regardless of XML ordering. `retryLimit` may be zero; delay values and expiration must be positive integers, and `retryDelay` cannot exceed `retryDelayMax`. Expiration is at most 1209600 seconds. `failedRetentionSeconds` is currently retained as metadata; custom cleanup is not implemented yet.
+Retry/expiration/failed-retention fields may appear in `<defaults>` or on a job. Per-job values override defaults regardless of XML ordering. `retryLimit` may be zero; delay values and expiration must be positive integers, and `retryDelay` cannot exceed `retryDelayMax`. Expiration is at most 1209600 seconds. Worker [retention cleanup](retention.md) enforces each job's `failedRetentionSeconds` from its final failure timestamp.
 
 ## Revision and deployment rules
 

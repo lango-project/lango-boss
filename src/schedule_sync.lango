@@ -126,6 +126,7 @@ operation(schema, action, queue, key, item = null)
             retryDelayMax: item.retry.retryDelayMax
             expireInSeconds: item.retry.expireInSeconds
             heartbeatSeconds: 30
+            deleteAfterSeconds: 0
         }
     return db.invoke({
         module: "@lango-project/lango-boss/schedule-transaction"

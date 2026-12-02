@@ -8,6 +8,8 @@ import "./dispatcher"
     class Dispatcher
 import "./schedule_sync"
     synchronizeSchedules(config)
+import "./retention"
+    class Retention
 import js "node:crypto" as crypto
 import js "@lango-project/lango-server" as server
 import js global Number
@@ -41,11 +43,12 @@ Worker(directory, settings)
     @closing = null
     @releasing = null
     @closeError = null
+    @retention = new Retention(@config, @settings.cleanupIntervalSeconds, @settings.cleanupBatchSize)
 
 workerSettings(settings)
     if settings == null or !is_object(settings) or is_array(settings)
         throw "Worker settings must include an identity provider"
-    allowed = ["identity", "workers", "pollingIntervalSeconds", "heartbeatRefreshSeconds", "startupTimeoutMs", "shutdownTimeoutMs", "cronMonitorIntervalSeconds"]
+    allowed = ["identity", "workers", "pollingIntervalSeconds", "heartbeatRefreshSeconds", "startupTimeoutMs", "shutdownTimeoutMs", "cronMonitorIntervalSeconds", "cleanupIntervalSeconds", "cleanupBatchSize"]
     for settings as key: value
         if !allowed.includes(key)
             throw "Unknown worker option: ${key}"
@@ -55,6 +58,8 @@ workerSettings(settings)
         pollingIntervalSeconds: interval(settings.pollingIntervalSeconds, 2, 0.5, 3600, "pollingIntervalSeconds")
         heartbeatRefreshSeconds: interval(settings.heartbeatRefreshSeconds, null, 0.5, 29, "heartbeatRefreshSeconds")
         cronMonitorIntervalSeconds: integer(settings.cronMonitorIntervalSeconds, 30, 1, 45, "cronMonitorIntervalSeconds")
+        cleanupIntervalSeconds: integer(settings.cleanupIntervalSeconds, 60, 1, 86400, "cleanupIntervalSeconds")
+        cleanupBatchSize: integer(settings.cleanupBatchSize, 1000, 1, 10000, "cleanupBatchSize")
         startupTimeoutMs: integer(settings.startupTimeoutMs, 30000, 1, 2147483647, "startupTimeoutMs")
         shutdownTimeoutMs: integer(settings.shutdownTimeoutMs, 30000, 1, 2147483647, "shutdownTimeoutMs")
     }
@@ -77,7 +82,7 @@ Worker:start()
     if @state != "new"
         return Promise/reject("Worker can only be started once")
     @state = "starting"
-    @driver = createDriver(@config, true)
+    @driver = createDriver(@config)
     @starting = launch()
     return @starting
 
@@ -92,9 +97,9 @@ Worker:launch()
       then(ignored)
         return synchronizeSchedules(@config)
       then(ignored)
-        if @config.scheduleRevision > 0
-            return activateScheduler()
-        return null
+        return @retention.start()
+      then(ignored)
+        return activateConsumer()
       then(ignored)
         pending = Promise/resolve(null)
         for @queues as queue
@@ -137,12 +142,12 @@ Worker:validateSchedule(pending, item)
             }
         })
 
-Worker:activateScheduler()
+Worker:activateConsumer()
     return chain @driver.stop()
       then(ignored)
         if @state != "starting"
-            throw "Worker closed before scheduler activation"
-        @driver = createDriver(@config, true, true, @settings.cronMonitorIntervalSeconds)
+            throw "Worker closed before consumer activation"
+        @driver = createDriver(@config, true, @config.scheduleRevision > 0, @settings.cronMonitorIntervalSeconds)
         return @driver.start()
 
 Worker:subscribe(pending, queue)
@@ -196,6 +201,8 @@ Worker:shutdown()
                 wait: false
             }))
     return chain Promise/all(stops)
+      finally
+        return @retention.close()
       catch(error)
         @closeError = error
         return null

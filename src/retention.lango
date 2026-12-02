@@ -1,0 +1,107 @@
+import "./namespace"
+    schemaName(application)
+import js "@lango-project/lango-server" as server
+import js global Promise
+import js global setTimeout
+import js global clearTimeout
+
+export cleanRecords(config, batchSize)
+export class Retention(config, intervalSeconds, batchSize)
+    methods
+        start()
+        close()
+
+Retention(config, intervalSeconds, batchSize)
+    @config = config
+    @interval = intervalSeconds * 1000
+    @batchSize = batchSize
+    @timer = null
+    @pending = null
+    @closed = false
+
+Retention:start()
+    @pending = sweep()
+    return chain @pending
+      then(ignored)
+        arm()
+
+Retention:arm()
+    if @closed
+        return null
+    fire = ()
+        @timer = null
+        @pending = sweep()
+        @pending = chain @pending
+          catch(error)
+            context log
+            log.err("Boss retention cleanup failed: ${error}")
+          finally
+            arm()
+    @timer = setTimeout(fire, @interval)
+    @timer.unref()
+    return null
+
+Retention:sweep()
+    return chain Promise/resolve(null)
+      then(ignored)
+        return cleanRecords(@config, @batchSize)
+      then(count)
+        context log
+        log.debug("Boss retention cleanup removed ${count} terminal jobs")
+        return count
+
+Retention:close()
+    @closed = true
+    if @timer != null
+        clearTimeout(@timer)
+        @timer = null
+    return Promise/resolve(@pending)
+
+scope(config)
+    schema = schemaName(config.application)
+    query = SQL
+        select set_config('search_path', :schema, false)
+    query.schema = schema
+    query.execute()
+    return null
+
+cleanRecords(config, batchSize)
+    action = ()
+        capture config
+        capture batchSize
+        scope(config)
+        protect = SQL
+            update job set deletion_seconds = 0
+            where data->>'application' = :application and data->>'version' = '1'
+                and deletion_seconds <> 0
+        protect.application = config.application
+        protect.execute()
+        query = SQL
+            with candidates as (
+                select name, id from job
+                where data->>'application' = :application and data->>'version' = '1'
+                    and state in ('failed', 'completed', 'cancelled')
+                    and completed_on is not null
+                    and completed_on + (
+                        case when state = 'failed' then
+                            case when jsonb_typeof(data->'failedRetentionSeconds') = 'number' then
+                                case when (data->>'failedRetentionSeconds')::numeric between 1 and 2147483647
+                                    and trunc((data->>'failedRetentionSeconds')::numeric) = (data->>'failedRetentionSeconds')::numeric
+                                then (data->>'failedRetentionSeconds')::numeric else 604800 end
+                            else 604800 end
+                        else 604800 end
+                    ) * interval '1 second' <= now()
+                order by completed_on, name, id
+                limit :batchSize for update skip locked
+            ), removed as (
+                delete from job j using candidates c
+                where j.name = c.name and j.id = c.id
+                returning j.id
+            )
+            select count(*)::integer as total from removed
+        query.application = config.application
+        query.batchSize = batchSize
+        query.execute()
+        query.next()
+        return query.total
+    return server/withDatabase(config.root, action)
