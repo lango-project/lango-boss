@@ -2,11 +2,15 @@ import "./configuration"
     alias configuration = loadConfiguration(directory)
 import "./boss"
     alias BossClass = class Boss
+import "./worker"
+    alias WorkerClass = class Worker
 
 export loadConfiguration(directory)
 export global Boss
+export global Worker
 
 global Boss = BossClass
+global Worker = WorkerClass
 
 loadConfiguration(directory)
     return configuration(directory)

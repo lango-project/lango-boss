@@ -1,0 +1,95 @@
+import "../envelope"
+    executionTask(config, queue, job)
+import "../dispatcher"
+    class Dispatcher
+import js "node:assert/strict" as check
+
+config()
+    return {
+        application: "@test/jobs"
+        targets: [
+            {
+                path: "/run"
+                queue: "reports"
+            }
+        ]
+    }
+
+claimed()
+    return {
+        id: "job-a"
+        retryCount: 2
+        expireInSeconds: 900
+        data: {
+            version: 1
+            application: "@test/jobs"
+            path: "/run"
+            input: {
+                source: "ordinary application data"
+            }
+            source: {
+                kind: "user"
+                clientId: "client-a"
+            }
+            failedRetentionSeconds: 604800
+        }
+    }
+
+test "claimed attempts resolve only registered paths within their application and queue"
+    task = executionTask(config(), "reports", claimed())
+    assert task.id == "job-a"
+    assert task.attempt == 3
+    assert task.source.clientId == "client-a"
+    assert task.input.source == "ordinary application data"
+    failures = ["foreign", "version", "path", "queue", "module", "cookie", "mixed", "attempt", "expiration", "input"]
+    for failures as mode
+        job = claimed()
+        queue = "reports"
+        switch mode
+          case "foreign"
+              job.data.application = "another-app"
+          case "version"
+              job.data.version = 2
+          case "path"
+              job.data.path = "/unregistered"
+          case "queue"
+              queue = "another-queue"
+          case "module"
+              job.data.module = "node:fs"
+          case "cookie"
+              job.data.source.cookie = "secret"
+          case "mixed"
+              job.data.source.identity = "job_user"
+          case "attempt"
+              job.retryCount = -1
+          case "expiration"
+              job.expireInSeconds = 0
+          case "input"
+              job.data.input = []
+        action = ()
+            capture job
+            capture queue
+            executionTask(config(), queue, job)
+        check/throws(action)
+
+class NeverExecutor()
+    methods
+        execute(task, options)
+
+NeverExecutor()
+    return null
+
+NeverExecutor:execute(task, options)
+    throw "Invalid envelopes must never enter the executor"
+
+test "invalid envelopes return a terminal disposition before invoking application code"
+    dispatcher = new Dispatcher(config(), new NeverExecutor())
+    job = claimed()
+    job.data.source.kind = "unknown"
+    return chain dispatcher.run("reports", [job])
+      then(results)
+        result = results[0]
+        assert result.id == "job-a"
+        assert result.status == "deadletter"
+        assert result.output.error.code == "InvalidJobEnvelope"
+        assert result.output.error.permanent

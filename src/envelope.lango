@@ -1,0 +1,56 @@
+import js global Number
+
+export executionTask(config, queue, job)
+
+map(value, label)
+    if value == null or !is_object(value) or is_array(value)
+        throw "${label} must be a map"
+    return null
+
+fields(value, allowed)
+    for value as key: item
+        if !allowed.includes(key)
+            throw "Unknown envelope field: ${key}"
+    return null
+
+executionTask(config, queue, job)
+    payload = job.data
+    map(payload, "Job envelope")
+    fields(payload, ["version", "application", "path", "input", "source", "failedRetentionSeconds"])
+    if payload.version != 1 or payload.application != config.application
+        throw "Unsupported or foreign job envelope"
+    target = null
+    for config.targets as item
+        if item.path == payload.path and item.queue == queue
+            target = item
+    if target == null
+        throw "Job path is not registered for this queue"
+    map(payload.input, "Job input")
+    source = payload.source
+    map(source, "Job source")
+    fields(source, ["kind", "clientId", "userId", "grantId", "identity"])
+    for source as key: value
+        if !is_string(value) or value.trim() == ""
+            throw "Job source references must be nonempty strings"
+    switch source.kind
+      case "user"
+          if source.clientId == null or source.identity != null
+              throw "Invalid user job source"
+      case "system"
+          if source.identity == null or source.clientId != null or source.userId != null or source.grantId != null
+              throw "Invalid system job source"
+      else
+          throw "Unsupported job source"
+    if !Number/isSafeInteger(payload.failedRetentionSeconds) or payload.failedRetentionSeconds < 1 or payload.failedRetentionSeconds > 2147483647
+        throw "Invalid failed retention metadata"
+    if !Number/isSafeInteger(job.retryCount) or job.retryCount < 0
+        throw "Invalid job attempt metadata"
+    if !Number/isSafeInteger(job.expireInSeconds) or job.expireInSeconds < 1 or job.expireInSeconds > 1209600
+        throw "Invalid job expiration metadata"
+    return {
+        id: job.id
+        path: target.path
+        input: payload.input
+        source: source
+        attempt: job.retryCount + 1
+    }

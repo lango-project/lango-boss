@@ -87,7 +87,7 @@ The producer derives trusted source references from the current execution token.
 
 The version-1 internal envelope contains application name, path, input, trusted source, and failed-retention metadata. The framework does not copy browser JWTs, cookies, client proofs, old policy claims, or authenticatedAt into that envelope. An eventual consumer must still resolve live identity and authorization on every attempt.
 
-Submissions specify three retries, a 10-second initial backoff, a 300-second backoff cap, and 900-second expiration. The seven-day failed-retention value is stored as metadata for the future cleanup implementation; it is not mapped to pg-boss `retentionSeconds`. The producer alone does not perform failed-job cleanup or settle retries.
+Submissions specify three retries, a 10-second initial backoff, a 300-second backoff cap, 900-second expiration, and a 30-second heartbeat. The seven-day failed-retention value is stored as metadata for the future cleanup implementation; it is not mapped to pg-boss `retentionSeconds`. The producer alone does not perform failed-job cleanup or settle retries.
 
 ## HTTP-free jobs
 
@@ -112,4 +112,4 @@ createReport(input)
 
 Create the executor through `producer.executor(settings)` to prepare the sender after the attempt's live identity has been resolved. Job handlers and nested Lango callbacks then use queue just like HTTP handlers. No browser context or HTTP response is synthesized.
 
-The producer currently prepares storage and sends jobs. Fetching from pg-boss, worker settlement, schedules, administrative retry/cancel, and status/result APIs remain separate implementation work.
+The producer prepares storage and sends jobs. [Worker](worker.md) provides consumption and settlement separately. Schedule reconciliation, administrative retry/cancel, custom failed-retention cleanup, and status/result APIs remain implementation work.

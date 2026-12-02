@@ -1,12 +1,17 @@
 import "./configuration"
     loadConfiguration(directory)
+import "./worker"
+    class Worker
 import js global process
+import js global Number
 
 export main(args)
 
 main(args)
+    if args.length >= 2 and args[0] == "worker"
+        return startWorker(args)
     if args.length != 2 or args[0] != "check"
-        process.stderr.write("Usage: lango-boss check <application-directory>\n")
+        usage()
         process.exitCode = 1
         return null
     try
@@ -16,3 +21,83 @@ main(args)
         process.stderr.write("Lango Boss configuration check failed: ${error}\n")
         process.exitCode = 1
     return null
+
+usage()
+    process.stderr.write("Usage: lango-boss check <application-directory>\n       lango-boss worker <application-directory> --identity-module <module> --identity-handler <export> [--workers <count>] [--verbose]\n")
+    return null
+
+startWorker(args)
+    worker = null
+    try
+        settings = parseWorker(args)
+        worker = new Worker(args[1], settings)
+    catch error
+        process.stderr.write("Lango Boss worker configuration failed: ${error}\n")
+        process.exitCode = 1
+        return null
+    state = {
+        stopping: false
+        stop: null
+    }
+    stop = ()
+        capture worker
+        capture state
+        if state.stopping
+            return null
+        state.stopping = true
+        return chain worker.close()
+          catch(error)
+            process.stderr.write("Lango Boss shutdown failed: ${error}\n")
+            process.exitCode = 1
+          finally
+            capture state
+            removeSignals(state.stop)
+    state.stop = stop
+    process.once("SIGINT", stop)
+    process.once("SIGTERM", stop)
+    return chain worker.start()
+      then(ignored)
+        println("Lango Boss worker started")
+        return null
+      catch(error)
+        capture state
+        process.stderr.write("Lango Boss worker startup failed: ${error}\n")
+        process.exitCode = 1
+        removeSignals(state.stop)
+        return null
+
+removeSignals(handler)
+    process.removeListener("SIGINT", handler)
+    process.removeListener("SIGTERM", handler)
+    return null
+
+parseWorker(args)
+    settings = {
+        identity: {}
+    }
+    index = 2
+    seen = []
+    loop while index < args.length
+        flag = args[index]
+        if seen.includes(flag)
+            throw "Duplicate worker option: ${flag}"
+        seen.add(flag)
+        if flag == "--verbose"
+            process.env.LANGO_VERBOSE = "1"
+            index = index + 1
+            continue
+        index = index + 1
+        if index >= args.length
+            throw "Missing value for ${flag}"
+        value = args[index]
+        switch flag
+          case "--identity-module"
+              settings.identity.module = value
+          case "--identity-handler"
+              settings.identity.handler = value
+          case "--workers"
+              settings.workers = Number(value)
+          else
+              throw "Unknown worker option: ${flag}"
+        index = index + 1
+    return settings

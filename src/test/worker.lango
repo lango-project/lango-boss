@@ -1,0 +1,662 @@
+import js "@lango-project/lango-boss" as api
+import js "@lango-project/lango-server" as server
+import js "pg-boss" as pgBoss
+import js "pg" as pg
+import "../namespace"
+    schemaName(application)
+import js "node:fs" as fs
+import js "node:path" as path
+import js "node:crypto" as crypto
+import js "node:assert/strict" as check
+import js "node:child_process" as children
+import js global process
+import js global Promise
+import js global Date
+import js global Object
+import js global URL
+import js global setTimeout
+import js global clearTimeout
+import js global fetch
+
+makeFixture()
+    if process.env.LANGO_TEST_POSTGRES == null
+        throw "Set LANGO_TEST_POSTGRES to an isolated PostgreSQL test database"
+    dir = fs/mkdtempSync(path/resolve(".test-output", "consumer-"))
+    appName = "@test/worker-${crypto/randomUUID()}"
+    fs/writeFileSync(path/join(dir, "package.json"), to_json({
+        name: appName
+        type: "module"
+    }))
+    scope = path/join(dir, "node_modules", "@lango-project")
+    fs/mkdirSync(scope, {
+        recursive: true
+    })
+    fs/symlinkSync(process.cwd(), path/join(scope, "lango-boss"), "dir")
+    fs/symlinkSync(path/resolve("node_modules/@lango-project/lango-server"), path/join(scope, "lango-server"), "dir")
+    schema = schemaName(appName)
+    module = path/resolve(".test-output/worker_handlers.mjs")
+    connection = process.env.LANGO_TEST_POSTGRES
+    address = new URL(connection)
+    address.searchParams.set("options", "-c search_path=${schema}")
+    process.env.LANGO_WORKER_TEST_CONNECTION = address.toString()
+    xml = <deploy>
+        <database type="postgresql" connectionEnv="LANGO_WORKER_TEST_CONNECTION"/>
+        <jwt keysFile="./http-only-keys.json"/>
+    </deploy>
+    fs/writeFileSync(path/join(dir, "deploy.xml"), "${xml}")
+    xml = <routes>
+        <job path="/run" module="${module}" handler="handle" queue="reports" policy="reports"/>
+        <job path="/alternate" module="${module}" handler="alternate" queue="reports" policy="reports"/>
+    </routes>
+    fs/writeFileSync(path/join(dir, "routes.xml"), "${xml}")
+    return {
+        root: dir
+        application: appName
+        schema: schema
+        module: module
+        client: new pg/Client({
+            connectionString: connection
+        })
+        driver: new pgBoss/PgBoss({
+            connectionString: connection
+            schema: schema
+            schedule: false
+            supervise: false
+            registerInstance: false
+        })
+        workers: []
+        http: null
+        producer: null
+    }
+
+withFixture(run)
+    app = makeFixture()
+    return chain app.client.connect()
+      then(ignored)
+        capture app
+        return app.driver.start()
+      then(ignored)
+        capture app
+        return app.driver.createQueue("reports")
+      then(ignored)
+        capture app
+        return app.client.query("create table ${app.schema}.worker_clients (client_id text primary key, user_id text, grant_id text, banned integer default 0, broken integer default 0, policies text, authenticated_at bigint); create table ${app.schema}.worker_checks (job_id text, attempt integer); create table ${app.schema}.worker_effects (job_id text primary key, attempt integer)")
+      then(ignored)
+        capture app
+        return app.client.query("insert into ${app.schema}.worker_clients (client_id, user_id, grant_id, policies, authenticated_at) values ('client-a', 'alice', 'grant-a', '[\"reports\"]', $1)", [Date/now()])
+      then(ignored)
+        capture app
+        capture run
+        return run(app)
+      finally
+        capture app
+        if app.http != null
+            return app.http.close()
+        return null
+      finally
+        capture app
+        stops = []
+        for app.workers as worker
+            stops.add(worker.close())
+        return Promise/all(stops)
+      finally
+        capture app
+        if app.producer != null
+            return app.producer.close()
+        return null
+      finally
+        capture app
+        return app.driver.stop()
+      finally
+        capture app
+        return app.client.query("drop schema if exists ${app.schema} cascade")
+      finally
+        capture app
+        return app.client.end()
+      finally
+        capture app
+        capture fs
+        fs/rmSync(app.root, {
+            recursive: true
+            force: true
+        })
+
+startWorker(app, extra = null)
+    settings = {
+        identity: {
+            module: app.module
+            handler: "identity"
+        }
+        workers: 1
+        pollingIntervalSeconds: 0.5
+        heartbeatRefreshSeconds: 0.5
+        shutdownTimeoutMs: 1500
+    }
+    if extra != null
+        Object/assign(settings, extra)
+    worker = new api/Worker(app.root, settings)
+    app.workers.add(worker)
+    return worker.start()
+
+envelope(app, action)
+    return {
+        version: 1
+        application: app.application
+        path: "/run"
+        input: {
+            action: action
+        }
+        source: {
+            kind: "user"
+            clientId: "client-a"
+            userId: "alice"
+            grantId: "grant-a"
+        }
+        failedRetentionSeconds: 604800
+    }
+
+send(app, action, options = null)
+    settings = {
+        retryLimit: 1
+        retryDelay: 0
+        retryBackoff: false
+        expireInSeconds: 10
+        heartbeatSeconds: 30
+    }
+    if options != null
+        Object/assign(settings, options)
+    return app.driver.send("reports", envelope(app, action), settings)
+
+delay()
+    pending = new Promise((resolve)
+        setTimeout(resolve, 25)
+    )
+    return pending
+
+waitState(app, id, state, deadline = null)
+    if deadline == null
+        deadline = Date/now() + 15000
+    return chain app.client.query("select id, state, retry_count, output from ${app.schema}.job where id = $1", [id])
+      then(result)
+        capture id
+        capture state
+        capture deadline
+        row = result.rows[0]
+        if row != null and row.state == state
+            return row
+        if Date/now() > deadline
+            throw "Timed out waiting for job ${id} state ${state}: ${to_json(row)}"
+        return chain delay()
+          then(ignored)
+            capture app
+            capture id
+            capture state
+            capture deadline
+            return waitState(app, id, state, deadline)
+
+effect(app, id)
+    return chain app.client.query("select attempt from ${app.schema}.worker_effects where job_id = $1", [id])
+      then(result)
+        return result.rows
+
+waitFile(file, deadline = null)
+    if deadline == null
+        deadline = Date/now() + 12000
+    if fs/existsSync(file)
+        return Promise/resolve(null)
+    if Date/now() > deadline
+        return Promise/reject("Timed out waiting for worker barrier")
+    return chain delay()
+      then(ignored)
+        capture file
+        capture deadline
+        return waitFile(file, deadline)
+
+test "a queue dispatcher selects registered paths and preserves null and false as successes"
+    run = (app)
+        return chain send(app, "null")
+          then(id)
+            capture app
+            return chain startWorker(app)
+              then(ignored)
+                capture app
+                capture id
+                return waitState(app, id, "completed")
+          then(row)
+            capture app
+            assert row.output.version == 1
+            assert row.output.value == null
+            return send(app, "false")
+          then(id)
+            capture app
+            return waitState(app, id, "completed")
+          then(row)
+            capture app
+            assert row.output.value == false
+            message = envelope(app, "unused")
+            message.path = "/alternate"
+            return app.driver.send("reports", message)
+          then(id)
+            capture app
+            return waitState(app, id, "completed")
+          then(row)
+            assert row.output.value.handler == "alternate"
+            assert row.retry_count == 0
+    return withFixture(run)
+
+test "permanent rejection and malformed envelopes fail terminally without automatic retry"
+    run = (app)
+        return chain startWorker(app)
+          then(ignored)
+            capture app
+            return send(app, "reject", {
+                retryLimit: 3
+            })
+          then(id)
+            capture app
+            return chain waitState(app, id, "failed")
+              then(row)
+                capture app
+                capture id
+                assert row.retry_count == 0
+                assert row.output.error.code == "InvalidWork"
+                assert row.output.error.permanent
+                return effect(app, id)
+          then(found)
+            capture app
+            assert found.length == 0
+            message = envelope(app, "record")
+            message.application = "foreign-app"
+            return app.driver.send("reports", message, {
+                retryLimit: 3
+            })
+          then(id)
+            capture app
+            return waitState(app, id, "failed")
+          then(row)
+            assert row.retry_count == 0
+            assert row.output.error.code == "InvalidJobEnvelope"
+    return withFixture(run)
+
+test "transient failure rolls back its SQL and the next attempt rechecks live identity"
+    run = (app)
+        return chain send(app, "transient")
+          then(id)
+            capture app
+            return chain startWorker(app)
+              then(ignored)
+                capture app
+                capture id
+                return waitState(app, id, "completed")
+          then(row)
+            capture app
+            assert row.retry_count == 1
+            assert row.output.value.attempt == 2
+            return chain effect(app, row.id)
+              then(found)
+                capture app
+                capture row
+                assert found.length == 1
+                entry = found[0]
+                assert entry.attempt == 2
+                return app.client.query("select count(*)::integer as total from ${app.schema}.worker_checks where job_id = $1", [row.id])
+          then(result)
+            capture app
+            first = result.rows[0]
+            assert first.total == 2
+            return send(app, "alwaysFail")
+          then(id)
+            capture app
+            return waitState(app, id, "failed")
+          then(row)
+            capture app
+            assert row.retry_count == 1
+            assert row.output.error.code == "ExecutionFailed"
+            assert !row.output.error.permanent
+            return effect(app, row.id)
+          then(found)
+            assert found.length == 0
+    return withFixture(run)
+
+test "a ban applied between retries becomes a permanent authorization failure"
+    run = (app)
+        return chain send(app, "transient", {
+            retryDelay: 2
+        })
+          then(id)
+            capture app
+            return chain startWorker(app)
+              then(ignored)
+                capture app
+                capture id
+                return waitState(app, id, "retry")
+          then(row)
+            capture app
+            return chain app.client.query("update ${app.schema}.worker_clients set banned = 1 where client_id = 'client-a'")
+              then(ignored)
+                capture app
+                capture row
+                return waitState(app, row.id, "failed")
+          then(row)
+            capture app
+            assert row.retry_count == 1
+            assert row.output.error.code == "IdentityRejected"
+            assert row.output.error.permanent
+            return app.client.query("update ${app.schema}.worker_clients set banned = 0, broken = 1 where client_id = 'client-a'")
+          then(ignored)
+            capture app
+            return send(app, "record", {
+                retryDelay: 2
+            })
+          then(id)
+            capture app
+            return waitState(app, id, "retry")
+          then(row)
+            capture app
+            assert !row.output.error.permanent
+            return chain app.client.query("update ${app.schema}.worker_clients set broken = 0 where client_id = 'client-a'")
+              then(ignored)
+                capture app
+                capture row
+                return waitState(app, row.id, "completed")
+          then(row)
+            assert row.retry_count == 1
+            assert row.output.value.userId == "alice"
+    return withFixture(run)
+
+test "worker crashes and blocking attempt expiration recover without committing the failed attempt"
+    run = (app)
+        return chain startWorker(app)
+          then(ignored)
+            capture app
+            return send(app, "crash")
+          then(id)
+            capture app
+            return waitState(app, id, "completed")
+          then(row)
+            capture app
+            assert row.retry_count == 1
+            assert row.output.value.attempt == 2
+            return send(app, "block", {
+                expireInSeconds: 1
+            })
+          then(id)
+            capture app
+            return waitState(app, id, "completed")
+          then(row)
+            capture app
+            assert row.retry_count == 1
+            assert row.output.value.attempt == 2
+            return effect(app, row.id)
+          then(found)
+            assert found.length == 1
+            entry = found[0]
+            assert entry.attempt == 2
+    return withFixture(run)
+
+test "claim loss aborts the old handler and stale completion or failure cannot settle a newer active attempt"
+    run = (app)
+        capture path
+        message = envelope(app, "slow")
+        message.input.ready = path/join(app.root, "first-ready")
+        message.input.release = path/join(app.root, "first-release")
+        message.input.readyAgain = path/join(app.root, "second-ready")
+        message.input.releaseAgain = path/join(app.root, "second-release")
+        app.message = message
+        return chain app.driver.send("reports", message, {
+            retryLimit: 2
+            retryDelay: 0
+            expireInSeconds: 20
+            heartbeatSeconds: 30
+        })
+          then(id)
+            capture app
+            app.claimedId = id
+            return startWorker(app)
+          then(ignored)
+            capture app
+            return waitFile(app.message.input.ready)
+          then(ignored)
+            capture app
+            return startWorker(app)
+          then(ignored)
+            capture app
+            return app.driver.fail("reports", {
+                id: app.claimedId
+                retryCount: 0
+            }, {
+                code: "TestClaimRevoked"
+            })
+          then(result)
+            capture app
+            assert result.affected == 1
+            return waitFile(app.message.input.readyAgain)
+          then(ignored)
+            capture app
+            return app.driver.complete("reports", {
+                id: app.claimedId
+                retryCount: 0
+            }, {
+                invalid: "late completion"
+            })
+          then(result)
+            capture app
+            assert result.affected == 0
+            return app.driver.fail("reports", {
+                id: app.claimedId
+                retryCount: 0
+            }, {
+                invalid: "late failure"
+            })
+          then(result)
+            capture app
+            capture fs
+            assert result.affected == 0
+            fs/writeFileSync(app.message.input.release, "release")
+            fs/writeFileSync(app.message.input.releaseAgain, "release")
+            return waitState(app, app.claimedId, "completed")
+          then(row)
+            capture app
+            assert row.retry_count == 1
+            assert row.output.value.handler == "replacement"
+            assert row.output.value.attempt == 2
+            return effect(app, app.claimedId)
+          then(found)
+            assert found.length == 1
+            entry = found[0]
+            assert entry.attempt == 2
+    return withFixture(run)
+
+test "missing identity exports fail before claiming jobs and a valid worker can subsequently consume them"
+    run = (app)
+        return chain send(app, "null")
+          then(id)
+            capture app
+            capture check
+            app.claimedId = id
+            return check/rejects(startWorker(app, {
+                identity: {
+                    module: app.module
+                    handler: "missingIdentity"
+                }
+            }))
+          then(ignored)
+            capture app
+            return waitState(app, app.claimedId, "created")
+          then(row)
+            capture app
+            assert row.retry_count == 0
+            return startWorker(app)
+          then(ignored)
+            capture app
+            return waitState(app, app.claimedId, "completed")
+    return withFixture(run)
+
+test "shutdown stops fetching and fails interrupted work instead of completing it"
+    run = (app)
+        capture path
+        message = envelope(app, "slow")
+        message.input.ready = path/join(app.root, "closing-ready")
+        message.input.release = path/join(app.root, "closing-release")
+        app.message = message
+        return chain app.driver.send("reports", message, {
+            retryLimit: 0
+            expireInSeconds: 20
+            heartbeatSeconds: 30
+        })
+          then(id)
+            capture app
+            app.claimedId = id
+            return startWorker(app, {
+                shutdownTimeoutMs: 200
+            })
+          then(ignored)
+            capture app
+            return waitFile(app.message.input.ready)
+          then(ignored)
+            capture app
+            capture check
+            worker = app.workers.pop()
+            return check/rejects(worker.close())
+          then(ignored)
+            capture app
+            return waitState(app, app.claimedId, "failed")
+          then(row)
+            capture app
+            assert row.output.error.code == "ExecutionFailed"
+            return effect(app, app.claimedId)
+          then(found)
+            assert found.length == 0
+    return withFixture(run)
+
+launch(app)
+    ready = Promise/withResolvers()
+    exited = Promise/withResolvers()
+    child = children/spawn(process.execPath, [path/resolve("dist/cli.mjs"), "worker", app.root, "--identity-module", app.module, "--identity-handler", "identity", "--workers", "1"], {
+        stdio: ["ignore", "pipe", "pipe"]
+    })
+    state = {
+        child: child
+        ready: ready.promise
+        exited: exited.promise
+        text: ""
+        errors: ""
+        started: false
+    }
+    child.stdout.on("data", (chunk)
+        capture state
+        capture ready
+        state.text = "${state.text}${chunk}"
+        if state.text.includes("Lango Boss worker started")
+            state.started = true
+            ready.resolve(null)
+    )
+    child.stderr.on("data", (chunk)
+        capture state
+        state.errors = "${state.errors}${chunk}"
+    )
+    child.on("error", (error)
+        capture ready
+        ready.reject(error)
+    )
+    child.once("exit", (code)
+        capture state
+        capture ready
+        capture exited
+        if !state.started
+            ready.reject("Worker CLI exited before startup: ${state.errors}")
+        exited.resolve(code)
+    )
+    return state
+
+bounded(pending)
+    timeout = Promise/withResolvers()
+    expire = ()
+        capture timeout
+        timeout.reject("Worker CLI deadline exceeded")
+    timer = setTimeout(expire, 15000)
+    return chain Promise/race([pending, timeout.promise])
+      finally
+        capture timer
+        clearTimeout(timer)
+
+test "standalone worker CLI consumes jobs and exits cleanly on SIGTERM"
+    run = (app)
+        child = launch(app)
+        return chain bounded(child.ready)
+          then(ignored)
+            capture app
+            return send(app, "false")
+          then(id)
+            capture app
+            return waitState(app, id, "completed")
+          then(row)
+            capture child
+            assert row.output.value == false
+            child.child.kill("SIGTERM")
+            return bounded(child.exited)
+          then(code)
+            assert code == 0
+          finally
+            capture child
+            if child.child.exitCode == null
+                child.child.kill("SIGKILL")
+            return bounded(child.exited)
+    return withFixture(run)
+
+test "HTTP queue submission reaches a real consumer with the server-generated client identity"
+    run = (app)
+        app.producer = new api/Boss(app.root)
+        return chain app.producer.start()
+          then(ignored)
+            capture app
+            builder = new server/Builder(app.root)
+            builder.configure({
+                key: "01234567890123456789012345678901"
+                port: 0
+                workers: 1
+                database: {
+                    type: "postgresql"
+                    connectionEnv: "LANGO_WORKER_TEST_CONNECTION"
+                }
+            })
+            builder.endpoint({
+                path: "/enqueue"
+                module: app.module
+                handler: "enqueue"
+                policy: "anonymous"
+            })
+            builder.event({
+                name: "register"
+                module: app.module
+                handler: "register"
+            })
+            app.producer.configure(builder)
+            app.http = builder.build()
+            return app.http.start()
+          then(address)
+            capture app
+            app.address = address
+            return startWorker(app)
+          then(ignored)
+            capture app
+            return fetch("http://127.0.0.1:${app.address.port}/enqueue", {
+                method: "POST"
+                headers: {
+                    "content-type": "application/json"
+                }
+                body: to_json({
+                    action: "record"
+                })
+            })
+          then(res)
+            assert res.status == 200
+            return res.json()
+          then(body)
+            capture app
+            return waitState(app, body.id, "completed")
+          then(row)
+            assert row.retry_count == 0
+            assert row.output.value.userId == "alice"
+            assert row.output.value.attempt == 1
+    return withFixture(run)

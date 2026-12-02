@@ -1,0 +1,173 @@
+import "./configuration"
+    loadConfiguration(directory)
+import "./driver"
+    createDriver(config, consumer = false)
+    prepareQueues(driver, targets)
+    queueProvider(config)
+import "./dispatcher"
+    class Dispatcher
+import js "@lango-project/lango-server" as server
+import js global Number
+import js global Promise
+
+export class Worker(directory, settings)
+    methods
+        start()
+        close()
+
+Worker(directory, settings)
+    @config = loadConfiguration(directory)
+    @settings = workerSettings(settings)
+    @queues = []
+    for @config.targets as target
+        if !@queues.includes(target.queue)
+            @queues.add(target.queue)
+    @executor = new server/Executor(@config.root, {
+        identity: @settings.identity
+        workers: @settings.workers
+        maxQueue: @queues.length * @settings.workers
+        startupTimeoutMs: @settings.startupTimeoutMs
+        shutdownTimeoutMs: @settings.shutdownTimeoutMs
+        queueProvider: queueProvider(@config)
+    })
+    @dispatcher = new Dispatcher(@config, @executor)
+    @state = "new"
+    @driver = null
+    @starting = null
+    @closing = null
+    @releasing = null
+    @closeError = null
+
+workerSettings(settings)
+    if settings == null or !is_object(settings) or is_array(settings)
+        throw "Worker settings must include an identity provider"
+    allowed = ["identity", "workers", "pollingIntervalSeconds", "heartbeatRefreshSeconds", "startupTimeoutMs", "shutdownTimeoutMs"]
+    for settings as key: value
+        if !allowed.includes(key)
+            throw "Unknown worker option: ${key}"
+    return {
+        identity: settings.identity
+        workers: integer(settings.workers, 2, 1, 128, "workers")
+        pollingIntervalSeconds: interval(settings.pollingIntervalSeconds, 2, 0.5, 3600, "pollingIntervalSeconds")
+        heartbeatRefreshSeconds: interval(settings.heartbeatRefreshSeconds, null, 0.5, 29, "heartbeatRefreshSeconds")
+        startupTimeoutMs: integer(settings.startupTimeoutMs, 30000, 1, 2147483647, "startupTimeoutMs")
+        shutdownTimeoutMs: integer(settings.shutdownTimeoutMs, 30000, 1, 2147483647, "shutdownTimeoutMs")
+    }
+
+integer(value, fallback, minimum, maximum, name)
+    if value == null
+        return fallback
+    if !Number/isSafeInteger(value) or value < minimum or value > maximum
+        throw "Invalid worker option: ${name}"
+    return value
+
+interval(value, fallback, minimum, maximum, name)
+    if value == null
+        return fallback
+    if !is_number(value) or !Number/isFinite(value) or value < minimum or value > maximum
+        throw "Invalid worker option: ${name}"
+    return value
+
+Worker:start()
+    if @state != "new"
+        return Promise/reject("Worker can only be started once")
+    @state = "starting"
+    @driver = createDriver(@config, true)
+    @starting = launch()
+    return @starting
+
+Worker:launch()
+    return chain @driver.start()
+      then(ignored)
+        return prepareQueues(@driver, @config.targets)
+      then(ignored)
+        return @executor.start()
+      then(ignored)
+        pending = Promise/resolve(null)
+        for @queues as queue
+            pending = subscribe(pending, queue)
+        return pending
+      then(ignored)
+        if @state != "starting"
+            throw "Worker closed during startup"
+        @state = "running"
+        return null
+      catch(error)
+        @state = "closing"
+        return chain release()
+          finally
+            capture error
+            throw error
+
+Worker:subscribe(pending, queue)
+    return chain pending
+      then(ignored)
+        capture queue
+        if @state != "starting"
+            throw "Worker closed during startup"
+        handler = (jobs)
+            capture queue
+            return @dispatcher.run(queue, jobs)
+        return @driver.work(queue, {
+            includeMetadata: true
+            perJobResults: true
+            batchSize: 1
+            localConcurrency: @settings.workers
+            pollingIntervalSeconds: @settings.pollingIntervalSeconds
+            heartbeatRefreshSeconds: @settings.heartbeatRefreshSeconds
+        }, handler)
+
+Worker:close()
+    if @closing != null
+        return @closing
+    if @state == "new" or @state == "closed"
+        @state = "closed"
+        return Promise/resolve(null)
+    @state = "closing"
+    pending = Promise/resolve(null)
+    if @starting != null
+        pending = @starting
+    @closing = closeAfter(pending)
+    return @closing
+
+Worker:closeAfter(pending)
+    return chain pending
+      catch(error)
+        return null
+      then(ignored)
+        return release()
+
+Worker:release()
+    if @releasing == null
+        @releasing = shutdown()
+    return @releasing
+
+Worker:shutdown()
+    stops = []
+    if @driver != null
+        for @queues as queue
+            stops.add(@driver.offWork(queue, {
+                wait: false
+            }))
+    return chain Promise/all(stops)
+      catch(error)
+        @closeError = error
+        return null
+      then(ignored)
+        return @executor.close()
+      catch(error)
+        @closeError = error
+        return null
+      then(ignored)
+        if @driver != null
+            return @driver.stop({
+                graceful: true
+                timeout: @settings.shutdownTimeoutMs
+            })
+        return null
+      finally
+        @state = "closed"
+      then(ignored)
+        if @closeError != null
+            throw @closeError
+        return null

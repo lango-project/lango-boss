@@ -1,0 +1,71 @@
+import "./namespace"
+    schemaName(application)
+import js "pg-boss" as pgBoss
+import js global Math
+import js global Promise
+
+export createDriver(config, consumer = false)
+export prepareQueues(driver, targets)
+export queueProvider(config)
+
+createDriver(config, consumer = false)
+    connections = 2
+    if consumer
+        connections = 4
+    driver = new pgBoss/PgBoss({
+        connectionString: config.database.connection
+        connectionTimeoutMillis: Math/min(2147483647, config.database.connectTimeoutSeconds * 1000)
+        statement_timeout: config.database.queryTimeoutMs
+        schema: schemaName(config.application)
+        max: connections
+        schedule: false
+        supervise: consumer
+        registerInstance: consumer
+        application_name: "lango-boss"
+    })
+    driver.on("error", (error)
+        context log
+        log.err("Boss PostgreSQL error: ${error.message}")
+    )
+    driver.on("warning", (warning)
+        context log
+        log.warn("Boss PostgreSQL warning: ${warning.message}")
+    )
+    return driver
+
+prepareQueues(driver, targets)
+    pending = Promise/resolve(null)
+    queues = []
+    for targets as target
+        if !queues.includes(target.queue)
+            queues.add(target.queue)
+            pending = prepareQueue(pending, driver, target.queue)
+    return pending
+
+prepareQueue(pending, driver, name)
+    return chain pending
+      then(ignored)
+        capture driver
+        capture name
+        return driver.createQueue(name, {
+            policy: "standard"
+        })
+      then(ignored)
+        capture driver
+        capture name
+        return driver.getQueue(name)
+      then(queue)
+        if queue.policy != "standard"
+            throw "Lango Boss requires standard queues"
+        return null
+
+queueProvider(config)
+    return {
+        module: "@lango-project/lango-boss/queue"
+        handler: "createQueue"
+        options: {
+            application: config.application
+            schema: schemaName(config.application)
+            targets: config.targets
+        }
+    }

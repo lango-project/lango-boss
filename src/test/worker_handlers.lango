@@ -1,0 +1,140 @@
+import js "node:fs" as fs
+import js global process
+import js global Promise
+import js global Date
+import js global setTimeout
+
+export identity(input)
+export handle(input)
+export alternate(input)
+export register(input)
+export enqueue(input)
+
+register(input)
+    context token
+    token.set("userId", "alice")
+    token.set("grantId", "grant-a")
+    token.addPolicy("reports")
+    stamp = Date/now()
+    token.set("authenticatedAt", stamp)
+    query = SQL
+        insert into worker_clients (client_id, user_id, grant_id, policies, authenticated_at)
+        values (:client, 'alice', 'grant-a', '["reports"]', :stamp)
+    query.client = token.clientId?
+    query.stamp = stamp
+    query.execute()
+    return null
+
+enqueue(input)
+    context queue
+    return {
+        id: queue.send("/run", input)
+    }
+
+identity(input)
+    context job
+    query = SQL
+        insert into worker_checks (job_id, attempt) values (:id, :attempt)
+    query.id = job.id?
+    query.attempt = job.attempt?
+    query.execute()
+    source = input.source
+    if source.kind == "system"
+        if source.identity != "job_user"
+            return null
+        return {
+            identity: "job_user"
+            policies: ["reports"]
+        }
+    principal = SQL
+        select user_id, grant_id, banned, broken, policies,
+               authenticated_at::double precision as authenticated_at
+        from worker_clients where client_id = :client
+    principal.client = source.clientId
+    principal.execute()
+    if !principal.next() or principal.banned == 1
+        return null
+    if principal.broken == 1
+        throw "Live identity is temporarily unavailable"
+    return {
+        clientId: source.clientId
+        userId: principal.user_id
+        grantId: principal.grant_id
+        policies: from_json(principal.policies)
+        authenticatedAt: principal.authenticated_at
+    }
+
+handle(input)
+    context job
+    switch input.action
+      case "null"
+          return null
+      case "false"
+          return false
+    start_trans()
+    query = SQL
+        insert into worker_effects (job_id, attempt) values (:id, :attempt)
+    query.id = job.id?
+    query.attempt = job.attempt?
+    query.execute()
+    switch input.action
+      case "reject"
+          job.reject("InvalidWork")
+      case "transient"
+          if job.attempt? == 1
+              throw "Temporary work failure"
+      case "alwaysFail"
+          throw "Temporary work failure"
+      case "crash"
+          if job.attempt? == 1
+              process.exit(1)
+      case "block"
+          if job.attempt? == 1
+              loop
+                  busy = 1
+      case "slow"
+          ready = input.ready
+          release = input.release
+          label = "original"
+          if job.attempt? > 1
+              ready = input.readyAgain
+              release = input.releaseAgain
+              label = "replacement"
+          fs/writeFileSync(ready, "ready")
+          return chain waitForFile(release, Date/now() + 10000)
+            then(ignored)
+              capture label
+              commit_trans()
+              return result(label)
+    commit_trans()
+    return result("primary")
+
+alternate(input)
+    return {
+        handler: "alternate"
+        input: input
+    }
+
+result(handler)
+    context job
+    context token
+    return {
+        handler: handler
+        attempt: job.attempt?
+        userId: token.get("userId")
+        profile: token.get("identity")
+    }
+
+waitForFile(file, deadline)
+    if fs/existsSync(file)
+        return Promise/resolve(null)
+    if Date/now() > deadline
+        return Promise/reject("Worker test barrier timed out")
+    pending = new Promise((resolve)
+        setTimeout(resolve, 10)
+    )
+    return chain pending
+      then(ignored)
+        capture file
+        capture deadline
+        return waitForFile(file, deadline)

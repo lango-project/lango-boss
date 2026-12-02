@@ -1,0 +1,64 @@
+import "./envelope"
+    executionTask(config, queue, job)
+import js global Promise
+
+export class Dispatcher(config, executor)
+    methods
+        run(queue, jobs)
+
+Dispatcher(config, executor)
+    @config = config
+    @executor = executor
+
+Dispatcher:run(queue, jobs)
+    context log
+    if !is_array(jobs) or jobs.length != 1
+        return Promise/reject("Dispatcher requires a single claimed job")
+    job = jobs[0]
+    task = null
+    try
+        task = executionTask(@config, queue, job)
+    catch error
+        log.err("[jobId=${job.id}] queue=${queue} Invalid job envelope: ${error}")
+        return Promise/resolve([outcome(job.id, "deadletter", {
+            version: 1
+            error: {
+                code: "InvalidJobEnvelope"
+                permanent: true
+            }
+        })])
+    log.debug("[jobId=${job.id}] queue=${queue} path=${task.path} dispatching attempt=${task.attempt}")
+    return chain @executor.execute(task, {
+        signal: job.signal
+        timeoutMs: job.expireInSeconds * 1000
+    })
+      then(value)
+        capture job
+        log.debug("[jobId=${job.id}] execution completed; settling claimed attempt")
+        return [outcome(job.id, "completed", {
+            version: 1
+            value: value
+        })]
+      catch(error)
+        capture job
+        permanent = error.permanent == true
+        state = "failed"
+        if permanent
+            state = "deadletter"
+        code = error.code
+        if !is_string(code) or code == ""
+            code = "ExecutionFailed"
+        return [outcome(job.id, state, {
+            version: 1
+            error: {
+                code: code
+                permanent: permanent
+            }
+        })]
+
+outcome(id, state, output)
+    return {
+        id: id
+        status: state
+        output: output
+    }

@@ -2,7 +2,7 @@
 
 PostgreSQL-backed jobs and queues for Lango applications, built on pg-boss.
 
-This package is under development. Configuration validation and transaction-aware queue submission are implemented. Queue consumers, scheduling reconciliation, retry settlement, and management operations are not implemented yet. HTTP-free execution and live identity preparation are provided by Lango Server's Executor.
+This package is under development. Configuration validation, transaction-aware queue submission, and worker consumption with retry/terminal settlement are implemented. Scheduling reconciliation, custom failed-job retention, and management operations are not implemented yet. HTTP-free execution and live identity preparation use Lango Server's Executor.
 
 Requires Node.js 24 or later. Source and tests are written in Lango; generated JavaScript is emitted under `dist/`.
 
@@ -81,6 +81,12 @@ npm test
 
 See [producer integration](docs/producer.md) for `Boss.start()`, HTTP/job queue contexts, and synchronous `queue.send(path, input)`.
 
+See [worker execution](docs/worker.md) for embedding a consumer or running it independently:
+
+```sh
+lango-boss worker /path/to/application --identity-module @app/identity --identity-handler resolveExecutionIdentity
+```
+
 Run the PostgreSQL integration suite against an isolated test database:
 
 ```sh
@@ -89,7 +95,7 @@ LANGO_TEST_POSTGRES='postgresql://user@127.0.0.1/test_database' npm run test:pos
 
 It creates and removes uniquely named application schemas and checks real commit/rollback visibility through a separate database connection.
 
-This initial version requires the current Lango Server implementation with `readDatabaseConfiguration`, `readJobRoutes`, and internal `<job>` support. The registry's existing 0.2.3 release does not contain these additions yet. Until the next Server release, build and install a local Server archive for development:
+This version requires the current Lango Server implementation with `readDatabaseConfiguration`, `readJobRoutes`, internal `<job>` support, `provideQueue`, and Executor cancellation/per-attempt deadlines. The registry's existing 0.2.3 release does not contain these additions yet. Until the next Server release, build and install a local Server archive for development:
 
 ```sh
 cd ../lango-server
