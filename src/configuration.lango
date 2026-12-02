@@ -2,7 +2,7 @@ import js "@lango-project/lango-server" as server
 import js "node:fs" as fs
 import js "node:path" as path
 import "./schedules"
-    parseSchedules(xml, targets)
+    scheduleConfiguration(xml, targets)
 import "./validation"
     name(value, label)
 
@@ -23,10 +23,13 @@ loadConfiguration(directory)
     for targets as target
         name(target.queue, "Queue name")
     schedules = []
+    revision = 0
     file = path/join(root, "jobs.xml")
     try
         xml = fs/readFileSync(file, "utf8")
-        schedules = parseSchedules(xml, targets)
+        parsed = scheduleConfiguration(xml, targets)
+        schedules = parsed.items
+        revision = parsed.revision
     catch error
         if error.code != "ENOENT"
             throw error
@@ -36,4 +39,5 @@ loadConfiguration(directory)
         database: database
         targets: targets
         schedules: schedules
+        scheduleRevision: revision
     }

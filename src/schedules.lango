@@ -9,6 +9,7 @@ import js global Intl
 import js global Object
 
 export parseSchedules(xml, targets)
+export scheduleConfiguration(xml, targets)
 
 defaults()
     return {
@@ -73,10 +74,17 @@ targetFor(path, targets)
     throw "Unknown job path: ${path}"
 
 parseSchedules(xml, targets)
+    parsed = scheduleConfiguration(xml, targets)
+    return parsed.items
+
+scheduleConfiguration(xml, targets)
     root = xml2obj(xml)
     if root.tag() != "jobs"
         throw "Expected jobs root"
-    attributes(root, ["timeZone", "identity"])
+    attributes(root, ["timeZone", "identity", "revision"])
+    if root.revision == null
+        throw "Jobs revision is required"
+    revision = integer(root.revision, null, 1, 2147483647, "revision")
     if root.innerText().trim() != ""
         throw "Jobs XML cannot contain text outside data elements"
     zone = root.timeZone
@@ -151,4 +159,7 @@ parseSchedules(xml, targets)
             data: data(tag)
             retry: retry
         })
-    return items
+    return {
+        revision: revision
+        items: items
+    }

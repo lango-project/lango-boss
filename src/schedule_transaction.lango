@@ -1,0 +1,22 @@
+import js "pg-boss" as pgBoss
+
+export apply(db, input)
+
+apply(db, input)
+    boss = new pgBoss/PgBoss({
+        db: db
+        schema: input.schema
+        migrate: false
+        supervise: false
+        schedule: false
+        registerInstance: false
+    })
+    switch input.action
+      case "get"
+          return boss.getSchedule(input.queue, input.key)
+      case "remove"
+          return boss.unschedule(input.queue, input.key)
+      case "upsert"
+          return boss.schedule(input.queue, input.cron, input.payload, input.options)
+      else
+          throw "Unknown schedule operation"

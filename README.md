@@ -2,7 +2,7 @@
 
 PostgreSQL-backed jobs and queues for Lango applications, built on pg-boss.
 
-This package is under development. Configuration validation, transaction-aware queue submission, and worker consumption with retry/terminal settlement are implemented. Scheduling reconciliation, custom failed-job retention, and management operations are not implemented yet. HTTP-free execution and live identity preparation use Lango Server's Executor.
+This package is under development. Configuration validation, transaction-aware queue submission, worker consumption with retry/terminal settlement, and revision-controlled scheduling are implemented. Custom failed-job retention and management operations are not implemented yet. HTTP-free execution and live identity preparation use Lango Server's Executor.
 
 Requires Node.js 24 or later. Source and tests are written in Lango; generated JavaScript is emitted under `dist/`.
 
@@ -33,7 +33,7 @@ These targets are separate from HTTP endpoints. Module names resolve from the ap
 An optional `jobs.xml` describes schedules:
 
 ```xml
-<jobs identity="job_user" timeZone="UTC">
+<jobs identity="job_user" revision="1" timeZone="UTC">
     <defaults retryLimit="3" retryDelay="10" retryBackoff="true"
               retryDelayMax="300" expireInSeconds="900"
               failedRetentionSeconds="604800"/>
@@ -44,7 +44,9 @@ An optional `jobs.xml` describes schedules:
 </jobs>
 ```
 
-`identity` names an application-defined system identity, not a PostgreSQL role. The initial configuration checker validates its syntax; verifying that the profile exists and resolving its permissions belong to execution preparation, which is not implemented yet.
+`identity` names an application-defined system identity, not a PostgreSQL role. Worker startup verifies each scheduled identity/target pair through the live identity provider before activating cron. Authorization is checked again on every execution attempt.
+
+`revision` is required and must increase when the effective schedule definitions change. Older revisions and conflicting definitions at the same revision fail startup. See [scheduling](docs/scheduling.md) for reconciliation, downtime, and deployment rules.
 
 ## Check configuration
 
@@ -95,7 +97,7 @@ LANGO_TEST_POSTGRES='postgresql://user@127.0.0.1/test_database' npm run test:pos
 
 It creates and removes uniquely named application schemas and checks real commit/rollback visibility through a separate database connection.
 
-This version requires the current Lango Server implementation with `readDatabaseConfiguration`, `readJobRoutes`, internal `<job>` support, `provideQueue`, and Executor cancellation/per-attempt deadlines. The registry's existing 0.2.3 release does not contain these additions yet. Until the next Server release, build and install a local Server archive for development:
+This version requires the current Lango Server implementation with `readDatabaseConfiguration`, `readJobRoutes`, `withDatabase`, internal `<job>` support, `provideQueue`, and Executor authorization preflight/cancellation/per-attempt deadlines. The registry's existing 0.2.3 release does not contain these additions yet. Until the next Server release, build and install a local Server archive for development:
 
 ```sh
 cd ../lango-server

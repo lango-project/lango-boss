@@ -1,4 +1,4 @@
-<jobs identity="job_user">
+<jobs identity="job_user" revision="1">
     <job name="daily" path="/reports/create" cron="0 3 * * *">
         <data><![CDATA[{"message":"A < B & C","count":2}]]></data>
     </job>

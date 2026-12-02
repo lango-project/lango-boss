@@ -1,0 +1,433 @@
+import js "@lango-project/lango-boss" as api
+import js "pg-boss" as pgBoss
+import js "pg" as pg
+import "../configuration"
+    loadConfiguration(directory)
+import "../schedule_sync"
+    synchronizeSchedules(config)
+import "../namespace"
+    schemaName(application)
+    scheduleKey(application, name)
+import js "node:fs" as fs
+import js "node:path" as path
+import js "node:crypto" as crypto
+import js "node:assert/strict" as check
+import js global process
+import js global Promise
+import js global Date
+import js global URL
+import js global setTimeout
+
+makeFixture(clock)
+    connection = process.env.LANGO_TEST_POSTGRES
+    if connection == null
+        throw "Set LANGO_TEST_POSTGRES to an isolated PostgreSQL test database"
+    dir = fs/mkdtempSync(path/resolve(".test-output", "schedules-"))
+    application = "@test/schedules-${crypto/randomUUID()}"
+    schema = schemaName(application)
+    fs/writeFileSync(path/join(dir, "package.json"), to_json({
+        name: application
+        type: "module"
+    }))
+    scope = path/join(dir, "node_modules", "@lango-project")
+    fs/mkdirSync(scope, {
+        recursive: true
+    })
+    fs/symlinkSync(process.cwd(), path/join(scope, "lango-boss"), "dir")
+    fs/symlinkSync(path/resolve("node_modules/@lango-project/lango-server"), path/join(scope, "lango-server"), "dir")
+    address = new URL(connection)
+    address.searchParams.set("options", "-c search_path=${schema}")
+    if clock != null
+        address.searchParams.set("options", "-c search_path=${schema} -c pgboss.test_clock=on")
+    process.env.LANGO_SCHEDULE_TEST_CONNECTION = address.toString()
+    module = path/resolve(".test-output/schedule_handlers.mjs")
+    xml = <deploy>
+        <database type="postgresql" connectionEnv="LANGO_SCHEDULE_TEST_CONNECTION"/>
+        <jwt keysFile="./http-only-keys.json"/>
+    </deploy>
+    fs/writeFileSync(path/join(dir, "deploy.xml"), "${xml}")
+    xml = <routes>
+        <job path="/run" module="${module}" handler="handle" queue="reports" policy="reports"/>
+        <job path="/other" module="${module}" handler="handle" queue="other" policy="reports"/>
+    </routes>
+    fs/writeFileSync(path/join(dir, "routes.xml"), "${xml}")
+    settings = {
+        connectionString: connection
+        schema: schema
+        schedule: clock != null
+        supervise: false
+        registerInstance: false
+        cronMonitorIntervalSeconds: 1
+    }
+    if clock != null
+        settings.clock = clock
+    return {
+        root: dir
+        application: application
+        schema: schema
+        module: module
+        client: new pg/Client({
+            connectionString: connection
+        })
+        driver: new pgBoss/PgBoss(settings)
+        workers: []
+    }
+
+withFixture(run, clock = null)
+    app = makeFixture(clock)
+    return chain app.client.connect()
+      then(ignored)
+        capture app
+        return app.driver.start()
+      then(ignored)
+        capture app
+        return app.driver.createQueue("reports")
+      then(ignored)
+        capture app
+        return app.driver.createQueue("other")
+      then(ignored)
+        capture app
+        return app.client.query("create table ${app.schema}.schedule_runs (job_id text primary key, marker text, profile text)")
+      then(ignored)
+        capture app
+        capture run
+        return run(app)
+      finally
+        capture app
+        stops = []
+        for app.workers as worker
+            stops.add(worker.close())
+        return Promise/all(stops)
+      finally
+        capture app
+        return app.driver.stop()
+      finally
+        capture app
+        return app.client.query("drop schema if exists ${app.schema} cascade")
+      finally
+        capture app
+        return app.client.end()
+      finally
+        capture app
+        capture fs
+        fs/rmSync(app.root, {
+            recursive: true
+            force: true
+        })
+
+writeJobs(app, xml)
+    fs/writeFileSync(path/join(app.root, "jobs.xml"), "${xml}")
+    return loadConfiguration(app.root)
+
+sync(app, xml)
+    return synchronizeSchedules(writeJobs(app, xml))
+
+schedule(app, name, queue = "reports")
+    return app.driver.getSchedule(queue, scheduleKey(app.application, name))
+
+startWorker(app)
+    worker = new api/Worker(app.root, {
+        identity: {
+            module: app.module
+            handler: "identity"
+        }
+        workers: 1
+        pollingIntervalSeconds: 0.5
+        cronMonitorIntervalSeconds: 1
+    })
+    app.workers.add(worker)
+    return worker.start()
+
+waitRuns(app, deadline = null)
+    if deadline == null
+        deadline = Date/now() + 10000
+    return chain app.client.query("select job_id, marker, profile from ${app.schema}.schedule_runs")
+      then(result)
+        capture deadline
+        if result.rows.length > 0
+            return result.rows
+        if Date/now() > deadline
+            throw "Timed out waiting for scheduled handler"
+        pending = new Promise((resolve)
+            setTimeout(resolve, 25)
+        )
+        return chain pending
+          then(ignored)
+            capture app
+            capture deadline
+            return waitRuns(app, deadline)
+
+test "schedule mapping preserves native cursors across same-revision reordered restarts"
+    run = (app)
+        xml = <jobs identity="job_user" revision="1" timeZone="UTC">
+            <defaults retryLimit="5" expireInSeconds="1200"/>
+            <job name="daily" path="/run" cron="0 3 * * *" timeZone="Europe/Istanbul" missed="once">
+                <data>{"b":2,"a":1}</data>
+            </job>
+            <job name="weekly" path="/run" cron="0 4 * * 0"/>
+        </jobs>
+        return chain sync(app, xml)
+          then(ignored)
+            capture app
+            return schedule(app, "daily")
+          then(row)
+            capture app
+            assert row.timezone == "Europe/Istanbul"
+            assert row.options.missed == "once"
+            assert row.options.retryLimit == 5
+            assert row.options.expireInSeconds == 1200
+            assert row.data.source.identity == "job_user"
+            assert row.data.source.kind == "system"
+            assert row.data.failedRetentionSeconds == 604800
+            return app.client.query("select sent_on::text as cursor from ${app.schema}.schedule where key = $1", [scheduleKey(app.application, "daily")])
+          then(result)
+            capture app
+            before = result.rows[0]
+            app.cursor = before.cursor
+            xml = <jobs identity="job_user" revision="1">
+                <defaults expireInSeconds="1200" retryLimit="5"/>
+                <job name="weekly" path="/run" cron="0 4 * * 0"/>
+                <job name="daily" path="/run" cron="0 3 * * *" missed="once" timeZone="Europe/Istanbul">
+                    <data>{"a":1,"b":2}</data>
+                </job>
+            </jobs>
+            return sync(app, xml)
+          then(ignored)
+            capture app
+            return app.client.query("select sent_on::text as cursor from ${app.schema}.schedule where key = $1", [scheduleKey(app.application, "daily")])
+          then(result)
+            capture app
+            after = result.rows[0]
+            assert after.cursor == app.cursor
+    return withFixture(run)
+
+test "higher revisions move and remove only owned schedules without deleting queued jobs"
+    run = (app)
+        return chain app.driver.schedule("reports", "0 1 * * *", {}, {
+            key: "unmanaged"
+        })
+          then(ignored)
+            capture app
+            xml = <jobs identity="job_user" revision="1">
+                <job name="daily" path="/run" cron="0 3 * * *"/>
+                <job name="removed" path="/run" cron="0 4 * * *"/>
+            </jobs>
+            return sync(app, xml)
+          then(ignored)
+            capture app
+            return app.driver.send("reports", {
+                preserved: true
+            })
+          then(id)
+            capture app
+            app.jobId = id
+            xml = <jobs identity="job_user" revision="2">
+                <job name="daily" path="/other" cron="0 5 * * *"/>
+            </jobs>
+            return sync(app, xml)
+          then(ignored)
+            capture app
+            return schedule(app, "daily")
+          then(old)
+            capture app
+            assert old == null
+            return schedule(app, "daily", "other")
+          then(current)
+            capture app
+            assert current.cron == "0 5 * * *"
+            return schedule(app, "removed")
+          then(removed)
+            capture app
+            assert removed == null
+            return app.driver.getSchedule("reports", "unmanaged")
+          then(foreign)
+            capture app
+            assert foreign.cron == "0 1 * * *"
+            return app.client.query("select state from ${app.schema}.job where id = $1", [app.jobId])
+          then(result)
+            item = result.rows[0]
+            assert item.state == "created"
+    return withFixture(run)
+
+test "stale and conflicting revisions fail atomically while a newer definition remains intact"
+    run = (app)
+        xml = <jobs identity="job_user" revision="2"><job name="daily" path="/run" cron="0 4 * * *"/></jobs>
+        return chain sync(app, xml)
+          then(ignored)
+            capture app
+            capture check
+            lower = <jobs identity="job_user" revision="1"><job name="daily" path="/run" cron="0 1 * * *"/></jobs>
+            return check/rejects(sync(app, lower))
+          then(ignored)
+            capture app
+            capture check
+            conflict = <jobs identity="job_user" revision="2"><job name="daily" path="/run" cron="0 2 * * *"/></jobs>
+            return check/rejects(sync(app, conflict))
+          then(ignored)
+            capture app
+            return schedule(app, "daily")
+          then(row)
+            assert row.cron == "0 4 * * *"
+    return withFixture(run)
+
+test "a native key collision rolls back all changes from the attempted revision"
+    run = (app)
+        xml = <jobs identity="job_user" revision="1"><job name="daily" path="/run" cron="0 3 * * *"/></jobs>
+        return chain sync(app, xml)
+          then(ignored)
+            capture app
+            return app.driver.schedule("reports", "0 7 * * *", {}, {
+                key: scheduleKey(app.application, "collision")
+            })
+          then(ignored)
+            capture app
+            capture check
+            xml = <jobs identity="job_user" revision="2">
+                <job name="daily" path="/run" cron="0 4 * * *"/>
+                <job name="collision" path="/run" cron="0 8 * * *"/>
+            </jobs>
+            return check/rejects(sync(app, xml))
+          then(ignored)
+            capture app
+            return schedule(app, "daily")
+          then(row)
+            capture app
+            assert row.cron == "0 3 * * *"
+            return app.client.query("select revision from ${app.schema}.lango_schedule_state")
+          then(result)
+            row = result.rows[0]
+            assert row.revision == 1
+    return withFixture(run)
+
+test "removing jobs.xml cannot erase deployed schedules but a newer empty revision can"
+    run = (app)
+        xml = <jobs identity="job_user" revision="1"><job name="daily" path="/run" cron="0 3 * * *"/></jobs>
+        return chain sync(app, xml)
+          then(ignored)
+            capture app
+            capture fs
+            capture path
+            capture check
+            fs/unlinkSync(path/join(app.root, "jobs.xml"))
+            return check/rejects(synchronizeSchedules(loadConfiguration(app.root)))
+          then(ignored)
+            capture app
+            return schedule(app, "daily")
+          then(row)
+            capture app
+            assert row != null
+            empty = <jobs identity="job_user" revision="2"/>
+            return sync(app, empty)
+          then(ignored)
+            capture app
+            return app.driver.getSchedules()
+          then(rows)
+            assert rows.length == 0
+    return withFixture(run)
+
+test "human schedule names and scoped application names produce stable native keys"
+    run = (app)
+        xml = <jobs identity="job_user" revision="1"><job name="Günlük rapor @ 03:00" path="/run" cron="0 3 * * *"/></jobs>
+        return chain sync(app, xml)
+          then(ignored)
+            capture app
+            return schedule(app, "Günlük rapor @ 03:00")
+          then(row)
+            assert row.cron == "0 3 * * *"
+    return withFixture(run)
+
+test "operational pause survives reconciliation and disabled XML stays unscheduled"
+    run = (app)
+        xml = <jobs identity="job_user" revision="1"><job name="daily" path="/run" cron="0 3 * * *"/></jobs>
+        return chain sync(app, xml)
+          then(ignored)
+            capture app
+            return app.client.query("update ${app.schema}.lango_schedule_definitions set paused = true where name = 'daily'")
+          then(ignored)
+            capture app
+            xml = <jobs identity="job_user" revision="2"><job name="daily" path="/run" cron="0 4 * * *"/></jobs>
+            return sync(app, xml)
+          then(ignored)
+            capture app
+            return schedule(app, "daily")
+          then(row)
+            capture app
+            assert row == null
+            return app.client.query("select paused from ${app.schema}.lango_schedule_definitions where name = 'daily'")
+          then(result)
+            capture app
+            row = result.rows[0]
+            assert row.paused
+            return app.client.query("update ${app.schema}.lango_schedule_definitions set paused = false where name = 'daily'")
+          then(ignored)
+            capture app
+            xml = <jobs identity="job_user" revision="3"><job name="daily" path="/run" cron="0 4 * * *" enabled="false"/></jobs>
+            return sync(app, xml)
+          then(ignored)
+            capture app
+            return schedule(app, "daily")
+          then(row)
+            assert row == null
+    return withFixture(run)
+
+test "concurrent replicas reconcile the same revision without creating duplicate native schedules"
+    run = (app)
+        xml = <jobs identity="job_user" revision="1"><job name="daily" path="/run" cron="0 3 * * *"/></jobs>
+        config = writeJobs(app, xml)
+        return chain Promise/all([synchronizeSchedules(config), synchronizeSchedules(config)])
+          then(ignored)
+            capture app
+            return app.driver.getSchedules("reports")
+          then(rows)
+            assert rows.length == 1
+    return withFixture(run)
+
+test "worker validates system profiles before activation and executes second-precision schedules"
+    run = (app)
+        capture check
+        invalid = <jobs identity="unknown" revision="1"><job name="pulse" path="/run" cron="* * * * * *" precision="second"/></jobs>
+        writeJobs(app, invalid)
+        return chain check/rejects(startWorker(app))
+          then(ignored)
+            capture app
+            return app.driver.getSchedules()
+          then(rows)
+            capture app
+            assert rows.length == 0
+            valid = <jobs identity="job_user" revision="1"><job name="pulse" path="/run" cron="* * * * * *" precision="second"><data>{"marker":"scheduled"}</data></job></jobs>
+            writeJobs(app, valid)
+            return startWorker(app)
+          then(ignored)
+            capture app
+            return waitRuns(app)
+          then(rows)
+            first = rows[0]
+            assert first.marker == "scheduled"
+            assert first.profile == "job_user"
+    return withFixture(run)
+
+test "missed once catches only the latest missed occurrence and skip does not catch up"
+    clock = new pgBoss/TestClock("2026-01-01T00:00:00Z")
+    run = (app)
+        xml = <jobs identity="job_user" revision="1">
+            <job name="skip" path="/run" cron="0 * * * *" missed="skip"><data>{"marker":"skip"}</data></job>
+            <job name="once" path="/run" cron="0 * * * *" missed="once"><data>{"marker":"once"}</data></job>
+        </jobs>
+        return chain sync(app, xml)
+          then(ignored)
+            capture clock
+            return clock.tick(1000)
+          then(ignored)
+            capture clock
+            return clock.setTime("2026-01-01T03:05:30Z")
+          then(ignored)
+            capture clock
+            return clock.tick(1000)
+          then(ignored)
+            capture app
+            return app.client.query("select data->'input'->>'marker' as marker from ${app.schema}.job where data->>'application' = $1", [app.application])
+          then(result)
+            assert result.rows.length == 1
+            first = result.rows[0]
+            assert first.marker == "once"
+    return withFixture(run, clock)

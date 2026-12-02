@@ -1,9 +1,15 @@
 import js "node:crypto" as crypto
 
 export schemaName(application)
+export scheduleKey(application, name)
 
 schemaName(application)
     hash = crypto/createHash("sha256")
     hash.update(application)
     suffix = hash.digest("hex").slice(0, 32)
     return "lango_${suffix}"
+
+scheduleKey(application, name)
+    hash = crypto/createHash("sha256")
+    hash.update(name)
+    return "${schemaName(application)}/${hash.digest("hex")}"

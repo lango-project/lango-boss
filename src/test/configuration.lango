@@ -1,5 +1,6 @@
 import "../schedules"
     parseSchedules(xml, targets)
+    scheduleConfiguration(xml, targets)
 import js "@lango-project/lango-boss" as api
 import js "node:fs" as fs
 import js "node:path" as path
@@ -16,7 +17,7 @@ targets()
     ]
 
 test "schedule defaults and overrides are independent of XML ordering"
-    xml = <jobs identity="job_user" timeZone="Europe/Istanbul">
+    xml = <jobs revision="1" identity="job_user" timeZone="Europe/Istanbul">
         <job name="daily" path="/reports/create" cron="0 3 * * *" missed="once">
             <data>{"kind":"daily","nested":{"enabled":true}}</data>
         </job>
@@ -42,7 +43,7 @@ test "schedule defaults and overrides are independent of XML ordering"
     check/deepStrictEqual(result[1].data, {})
 
 test "accepted fallback values are used without a defaults element"
-    xml = <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"/></jobs>
+    xml = <jobs revision="1" identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"/></jobs>
     item = parseSchedules("${xml}", targets())[0]
     assert item.timeZone == "UTC"
     assert item.precision == "minute"
@@ -57,6 +58,22 @@ test "accepted fallback values are used without a defaults element"
         failedRetentionSeconds: 604800
     })
 
+test "schedule revisions are explicit positive bounded integers"
+    xml = <jobs revision="1" identity="job_user"/>
+    assert scheduleConfiguration("${xml}", targets()).revision == 1
+    xml = <jobs identity="job_user" revision="7"/>
+    assert scheduleConfiguration("${xml}", targets()).revision == 7
+    cases = [
+        <jobs identity="job_user" revision="0"/>,
+        <jobs identity="job_user" revision="1.5"/>,
+        <jobs identity="job_user" revision="2147483648"/>
+    ]
+    for cases as invalid
+        action = ()
+            capture invalid
+            scheduleConfiguration("${invalid}", targets())
+        check/throws(action)
+
 test "CDATA job data preserves XML special characters"
     xml = fs/readFileSync("src/test/fixtures/jobs.xml", "utf8")
     item = parseSchedules(xml, targets())[0]
@@ -66,28 +83,29 @@ test "CDATA job data preserves XML special characters"
 test "unknown, ambiguous or unsafe schedule declarations fail before database startup"
     cases = [
         <jobs/>,
-        <jobs identity="job_user" typo="true"/>,
-        <jobs identity="job_user"><unknown/></jobs>,
-        <jobs identity="job_user"><defaults/><defaults/></jobs>,
-        <jobs identity="job_user"><defaults>text</defaults></jobs>,
-        <jobs identity="job_user"><defaults retryLimit="-1"/></jobs>,
-        <jobs identity="job_user"><defaults retryDelay="1.5"/></jobs>,
-        <jobs identity="job_user"><defaults retryBackoff="yes"/></jobs>,
-        <jobs identity="job_user"><defaults retryDelay="301"/></jobs>,
-        <jobs identity="job_user"><defaults expireInSeconds="1209601"/></jobs>,
-        <jobs identity="job_user"><job path="/reports/create" cron="0 3 * * *"/></jobs>,
-        <jobs identity="job_user"><job name="daily" path="/missing" cron="0 3 * * *"/></jobs>,
-        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="invalid"/></jobs>,
-        <jobs identity="job_user" timeZone="invalid"><job name="daily" path="/reports/create" cron="0 3 * * *"/></jobs>,
-        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *" missed="all"/></jobs>,
-        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *" precision="hour"/></jobs>,
-        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *" enabled="yes"/></jobs>,
-        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *" retryDelay="301"/></jobs>,
-        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"/><job name="daily" path="/reports/create" cron="0 4 * * *"/></jobs>,
-        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"><data>[]</data></job></jobs>,
-        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"><data>null</data></job></jobs>,
-        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"><data>invalid JSON</data></job></jobs>,
-        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"><data><nested/></data></job></jobs>
+        <jobs identity="job_user"/>,
+        <jobs revision="1" identity="job_user" typo="true"/>,
+        <jobs revision="1" identity="job_user"><unknown/></jobs>,
+        <jobs revision="1" identity="job_user"><defaults/><defaults/></jobs>,
+        <jobs revision="1" identity="job_user"><defaults>text</defaults></jobs>,
+        <jobs revision="1" identity="job_user"><defaults retryLimit="-1"/></jobs>,
+        <jobs revision="1" identity="job_user"><defaults retryDelay="1.5"/></jobs>,
+        <jobs revision="1" identity="job_user"><defaults retryBackoff="yes"/></jobs>,
+        <jobs revision="1" identity="job_user"><defaults retryDelay="301"/></jobs>,
+        <jobs revision="1" identity="job_user"><defaults expireInSeconds="1209601"/></jobs>,
+        <jobs revision="1" identity="job_user"><job path="/reports/create" cron="0 3 * * *"/></jobs>,
+        <jobs revision="1" identity="job_user"><job name="daily" path="/missing" cron="0 3 * * *"/></jobs>,
+        <jobs revision="1" identity="job_user"><job name="daily" path="/reports/create" cron="invalid"/></jobs>,
+        <jobs revision="1" identity="job_user" timeZone="invalid"><job name="daily" path="/reports/create" cron="0 3 * * *"/></jobs>,
+        <jobs revision="1" identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *" missed="all"/></jobs>,
+        <jobs revision="1" identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *" precision="hour"/></jobs>,
+        <jobs revision="1" identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *" enabled="yes"/></jobs>,
+        <jobs revision="1" identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *" retryDelay="301"/></jobs>,
+        <jobs revision="1" identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"/><job name="daily" path="/reports/create" cron="0 4 * * *"/></jobs>,
+        <jobs revision="1" identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"><data>[]</data></job></jobs>,
+        <jobs revision="1" identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"><data>null</data></job></jobs>,
+        <jobs revision="1" identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"><data>invalid JSON</data></job></jobs>,
+        <jobs revision="1" identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"><data><nested/></data></job></jobs>
     ]
     for cases as xml
         action = ()
@@ -124,7 +142,7 @@ test "public configuration and CLI share Server database settings without connec
         assert result.database.connection == process.env.LANGO_BOSS_CONFIG_TEST_DB
         assert result.targets[0].module == path/join(dir, "handlers.mjs")
         assert result.schedules.length == 0
-        xml = <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"/></jobs>
+        xml = <jobs revision="1" identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"/></jobs>
         fs/writeFileSync(path/join(dir, "jobs.xml"), "${xml}")
         result = api/loadConfiguration(dir)
         assert result.schedules[0].queue == "reports"
@@ -154,7 +172,7 @@ test "a present invalid jobs file is rejected instead of treated as missing"
     process.env.LANGO_BOSS_CONFIG_TEST_DB = "postgresql://127.0.0.1:1/unavailable"
     dir = fixture()
     try
-        xml = <jobs identity="job_user"><job name="daily" path="/unknown" cron="0 3 * * *"/></jobs>
+        xml = <jobs revision="1" identity="job_user"><job name="daily" path="/unknown" cron="0 3 * * *"/></jobs>
         fs/writeFileSync(path/join(dir, "jobs.xml"), "${xml}")
         action = ()
             capture dir

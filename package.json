@@ -13,7 +13,8 @@
   "exports": {
     ".": "./dist/library.mjs",
     "./queue": "./dist/queue.mjs",
-    "./transaction": "./dist/transaction.mjs"
+    "./transaction": "./dist/transaction.mjs",
+    "./schedule-transaction": "./dist/schedule_transaction.mjs"
   },
   "lango": {
     "source": "src/library.lango",
@@ -31,11 +32,12 @@
     "NOTICE"
   ],
   "scripts": {
-    "build": "lango run tools/clean.lango && lango build src/library.lango --out dist/library.mjs && lango build src/queue.lango --out dist/queue.mjs && lango build src/transaction.lango --out dist/transaction.mjs && lango build src/cli.lango --out dist/cli.mjs --executable",
+    "build": "lango run tools/clean.lango && lango build src/library.lango --out dist/library.mjs && lango build src/queue.lango --out dist/queue.mjs && lango build src/transaction.lango --out dist/transaction.mjs && lango build src/schedule_transaction.lango --out dist/schedule_transaction.mjs && lango build src/cli.lango --out dist/cli.mjs --executable",
     "test": "npm run build && lango test src/test/configuration.lango --build-dir .test-output/configuration && lango test src/test/envelope.lango --build-dir .test-output/envelope",
     "prepack": "npm run build",
-    "test:postgres": "npm run build && lango build src/test/producer_handlers.lango --out .test-output/producer_handlers.mjs && lango test src/test/producer.lango --build-dir .test-output/producer && lango build src/test/worker_handlers.lango --out .test-output/worker_handlers.mjs && lango test src/test/worker.lango --build-dir .test-output/worker",
-    "test:workers": "npm run build && lango build src/test/worker_handlers.lango --out .test-output/worker_handlers.mjs && lango test src/test/worker.lango --build-dir .test-output/worker"
+    "test:postgres": "npm run build && lango build src/test/producer_handlers.lango --out .test-output/producer_handlers.mjs && lango test src/test/producer.lango --build-dir .test-output/producer && lango build src/test/worker_handlers.lango --out .test-output/worker_handlers.mjs && lango test src/test/worker.lango --build-dir .test-output/worker && lango build src/test/schedule_handlers.lango --out .test-output/schedule_handlers.mjs && lango test src/test/scheduling.lango --build-dir .test-output/scheduling",
+    "test:workers": "npm run build && lango build src/test/worker_handlers.lango --out .test-output/worker_handlers.mjs && lango test src/test/worker.lango --build-dir .test-output/worker",
+    "test:schedules": "npm run build && lango build src/test/schedule_handlers.lango --out .test-output/schedule_handlers.mjs && lango test src/test/scheduling.lango --build-dir .test-output/scheduling"
   },
   "dependencies": {
     "@lango-project/lango-server": "^0.2.3",

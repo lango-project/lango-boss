@@ -1,0 +1,24 @@
+export identity(input)
+export handle(input)
+
+identity(input)
+    if input.source.kind != "system" or input.source.identity != "job_user"
+        return null
+    return {
+        identity: "job_user"
+        policies: ["reports"]
+    }
+
+handle(input)
+    context job
+    context token
+    query = SQL
+        insert into schedule_runs (job_id, marker, profile) values (:id, :marker, :profile)
+    query.id = job.id?
+    query.marker = input.marker
+    query.profile = token.get("identity")
+    query.execute()
+    return {
+        marker: input.marker
+        profile: token.get("identity")
+    }

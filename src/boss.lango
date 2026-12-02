@@ -1,7 +1,7 @@
 import "./configuration"
     loadConfiguration(directory)
 import "./driver"
-    createDriver(config, consumer = false)
+    createDriver(config, consumer = false, scheduling = false, cronMonitorIntervalSeconds = 30)
     prepareQueues(driver, targets)
     queueProvider(config)
 import js "@lango-project/lango-server" as server

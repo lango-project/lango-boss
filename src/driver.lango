@@ -4,11 +4,11 @@ import js "pg-boss" as pgBoss
 import js global Math
 import js global Promise
 
-export createDriver(config, consumer = false)
+export createDriver(config, consumer = false, scheduling = false, cronMonitorIntervalSeconds = 30)
 export prepareQueues(driver, targets)
 export queueProvider(config)
 
-createDriver(config, consumer = false)
+createDriver(config, consumer = false, scheduling = false, cronMonitorIntervalSeconds = 30)
     connections = 2
     if consumer
         connections = 4
@@ -18,7 +18,8 @@ createDriver(config, consumer = false)
         statement_timeout: config.database.queryTimeoutMs
         schema: schemaName(config.application)
         max: connections
-        schedule: false
+        schedule: scheduling
+        cronMonitorIntervalSeconds: cronMonitorIntervalSeconds
         supervise: consumer
         registerInstance: consumer
         application_name: "lango-boss"

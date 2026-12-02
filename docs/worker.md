@@ -32,12 +32,13 @@ Return `authenticatedAt`, when present, as a safe integer millisecond number. Co
 | `workers` | 2 | Executor threads, from 1 to 128; also polling concurrency per queue. |
 | `pollingIntervalSeconds` | 2 | Poll interval; from 0.5 to 3600 seconds. |
 | `heartbeatRefreshSeconds` | Automatic | Normally half the claimed job's heartbeat interval. An explicit value must be shorter than every consumed job's heartbeat; supported range is 0.5–29 seconds. |
+| `cronMonitorIntervalSeconds` | 30 | Shared cron scan/lease interval, from 1 to 45 seconds. Second-precision schedules use pg-boss's second tick under that lease. |
 | `startupTimeoutMs` | 30000 | Executor startup deadline. Database operations also use configured database timeouts. |
 | `shutdownTimeoutMs` | 30000 | Local execution shutdown grace period and subsequent pg-boss settlement drain bound. |
 
 There is one dispatcher registration per queue, shared by all of that queue's paths. A polling registration can have several local lanes. The shared Executor limits simultaneous application execution to `workers`; the local waiting capacity is derived from the number of queues and lanes. A job's lease includes time spent waiting locally, so avoid registering very large numbers of busy queues on a small executor.
 
-The worker's control-plane pool has four connections, separate from application SQL connections. The producer keeps its two-connection pool and never starts consumers implicitly. Consumption enables pg-boss supervision and instance registration but leaves cron scheduling disabled.
+The worker's control-plane pool has four connections, separate from application SQL connections. The producer keeps its two-connection pool and never starts consumers implicitly. Consumption enables pg-boss supervision and instance registration. When `jobs.xml` is present, startup validates system identities, reconciles its revision in PostgreSQL, and then activates cron. See [scheduling](scheduling.md). A temporary startup SQL connection performs reconciliation; it closes before work is accepted.
 
 ## Standalone process
 
@@ -82,6 +83,6 @@ Shutdown first stops new queue fetches. Accepted local executions get the config
 
 ## Current limits
 
-This step does not activate `jobs.xml` schedules, validate every scheduled system profile at startup, implement a custom failed-job retention policy, or expose administrative/status APIs. pg-boss supervision is active for recovery, but the envelope's `failedRetentionSeconds` is not yet a custom cleanup instruction. Scheduling reconciliation and those APIs are subsequent work.
+Custom failed-job retention and administrative/status APIs are not implemented yet. pg-boss supervision is active for recovery, but the envelope's `failedRetentionSeconds` is not yet a custom cleanup instruction. Reconciliation preserves the registry's persistent pause flag; a public pause/resume operation is subsequent work.
 
 For the underlying settlement and heartbeat contracts, see the [pg-boss worker API](https://pgboss.io/api/workers).

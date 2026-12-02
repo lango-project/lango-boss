@@ -1,0 +1,187 @@
+import "./namespace"
+    schemaName(application)
+    scheduleKey(application, name)
+import js "@lango-project/lango-server" as server
+import js "node:crypto" as crypto
+import js global Object
+
+export synchronizeSchedules(config)
+
+synchronizeSchedules(config)
+    action = ()
+        capture config
+        return synchronize(config)
+    return server/withDatabase(config.root, action)
+
+fingerprint(items)
+    definitions = Object/create(null)
+    for items as item
+        definitions[item.name] = item
+    hash = crypto/createHash("sha256")
+    hash.update(to_json(canonical(definitions)))
+    return hash.digest("hex")
+
+canonical(value)
+    if is_array(value)
+        array = []
+        for value as item
+            array.add(canonical(item))
+        return array
+    if is_object(value) and value != null
+        result = Object/create(null)
+        keys = Object/keys(value)
+        keys.sort()
+        for keys as key
+            result[key] = canonical(value[key])
+        return result
+    return value
+
+synchronize(config)
+    schema = schemaName(config.application)
+    search = SQL
+        select set_config('search_path', :schema, false)
+    search.schema = schema
+    search.execute()
+    start_trans()
+    try
+        lock = SQL
+            select pg_advisory_xact_lock(hashtextextended(:name, 0))
+        lock.name = "lango-boss:schedules:${config.application}"
+        lock.execute()
+        initialize()
+        stamp = fingerprint(config.schedules)
+        current = SQL
+            select application, revision, fingerprint from lango_schedule_state where id = 1 for update
+        current.execute()
+        if current.next()
+            if current.application != config.application
+                throw "Schedule schema belongs to another application"
+            if config.scheduleRevision < current.revision
+                throw "Schedule revision is older than the deployed revision"
+            if config.scheduleRevision == current.revision and stamp != current.fingerprint
+                throw "Schedule content changed without increasing revision"
+        applyDefinitions(config, schema)
+        store = SQL
+            insert into lango_schedule_state (id, application, revision, fingerprint)
+            values (1, :application, :revision, :fingerprint)
+            on conflict (id) do update set revision = excluded.revision,
+                fingerprint = excluded.fingerprint, updated_at = now()
+        store.application = config.application
+        store.revision = config.scheduleRevision
+        store.fingerprint = stamp
+        store.execute()
+        commit_trans()
+    catch error
+        rollback_trans()
+        throw error
+    return null
+
+initialize()
+    state = SQL
+        create table if not exists lango_schedule_state (
+            id integer primary key check (id = 1), application text not null,
+            revision integer not null, fingerprint text not null,
+            updated_at timestamptz not null default now()
+        )
+    state.execute()
+    entries = SQL
+        create table if not exists lango_schedule_definitions (
+            name text primary key, queue text not null, key text not null,
+            definition jsonb not null, paused boolean not null default false,
+            present boolean not null default true,
+            updated_at timestamptz not null default now(), unique (queue, key)
+        )
+    entries.execute()
+    return null
+
+operation(schema, action, queue, key, item = null)
+    context db
+    input = {
+        schema: schema
+        action: action
+        queue: queue
+        key: key
+    }
+    if item != null
+        input.cron = item.cron
+        input.payload = {
+            version: 1
+            application: item.application
+            path: item.path
+            input: item.data
+            source: {
+                kind: "system"
+                identity: item.identity
+            }
+            failedRetentionSeconds: item.retry.failedRetentionSeconds
+        }
+        input.options = {
+            key: key
+            tz: item.timeZone
+            missed: item.missed
+            precision: item.precision
+            retryLimit: item.retry.retryLimit
+            retryDelay: item.retry.retryDelay
+            retryBackoff: item.retry.retryBackoff
+            retryDelayMax: item.retry.retryDelayMax
+            expireInSeconds: item.retry.expireInSeconds
+            heartbeatSeconds: 30
+        }
+    return db.invoke({
+        module: "@lango-project/lango-boss/schedule-transaction"
+        handler: "apply"
+    }, input)
+
+applyDefinitions(config, schema)
+    desired = Object/create(null)
+    for config.schedules as item
+        desired[item.name] = true
+    existing = SQL
+        select name, queue, key from lango_schedule_definitions where present = true
+    existing.execute()
+    loop while existing.next()
+        if !Object/hasOwn(desired, existing.name)
+            operation(schema, "remove", existing.queue, existing.key)
+            missing = SQL
+                update lango_schedule_definitions set present = false, updated_at = now() where name = :name
+            missing.name = existing.name
+            missing.execute()
+    for config.schedules as item
+        applyDefinition(config.application, schema, item)
+    return null
+
+applyDefinition(application, schema, supplied)
+    item = Object/assign({}, supplied, {
+        application: application
+    })
+    key = scheduleKey(application, item.name)
+    old = SQL
+        select queue, key, paused from lango_schedule_definitions where name = :name
+    old.name = item.name
+    old.execute()
+    found = old.next()
+    paused = false
+    if found
+        paused = old.paused
+    moved = found and (old.queue != item.queue or old.key != key)
+    if !found or moved
+        collision = operation(schema, "get", item.queue, key)
+        if collision != null
+            throw "Schedule key already exists outside the managed registry: ${item.name}"
+    if moved
+        operation(schema, "remove", old.queue, old.key)
+    if item.enabled and !paused
+        operation(schema, "upsert", item.queue, key, item)
+      else
+          operation(schema, "remove", item.queue, key)
+    store = SQL
+        insert into lango_schedule_definitions (name, queue, key, definition)
+        values (:name, :queue, :key, :definition::jsonb)
+        on conflict (name) do update set queue = excluded.queue, key = excluded.key,
+            definition = excluded.definition, present = true, updated_at = now()
+    store.name = item.name
+    store.queue = item.queue
+    store.key = key
+    store.definition = to_json(supplied)
+    store.execute()
+    return null
