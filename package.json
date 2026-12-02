@@ -1,0 +1,44 @@
+{
+  "name": "@lango-project/lango-boss",
+  "version": "0.1.0",
+  "description": "PostgreSQL-backed jobs and queues for Lango applications.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": "./dist/library.mjs"
+  },
+  "lango": {
+    "source": "src/library.lango",
+    "output": "dist/library.mjs"
+  },
+  "bin": {
+    "lango-boss": "dist/cli.mjs"
+  },
+  "files": [
+    "dist/**",
+    "src/*.lango",
+    "docs/**",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "lango run tools/clean.lango && lango build src/library.lango --out dist/library.mjs && lango build src/cli.lango --out dist/cli.mjs --executable",
+    "test": "npm run build && lango test src/test/configuration.lango --build-dir .test-output/configuration",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@lango-project/lango-server": "^0.2.3",
+    "cron-parser": "5.10.7",
+    "pg-boss": "12.40.1"
+  },
+  "devDependencies": {
+    "@lango-project/lango-js": "^0.1.18"
+  }
+}

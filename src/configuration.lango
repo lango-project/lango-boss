@@ -1,0 +1,39 @@
+import js "@lango-project/lango-server" as server
+import js "node:fs" as fs
+import js "node:path" as path
+import "./schedules"
+    parseSchedules(xml, targets)
+import "./validation"
+    name(value, label)
+
+export loadConfiguration(directory)
+
+loadConfiguration(directory)
+    if !is_string(directory) or directory.trim() == ""
+        throw "Application directory is required"
+    if server.readDatabaseConfiguration == null or server.readJobRoutes == null
+        throw "Lango Server must provide readDatabaseConfiguration and readJobRoutes; update or link the current Server package"
+    root = path/resolve(directory)
+    application = from_json(fs/readFileSync(path/join(root, "package.json"), "utf8"))
+    appName = name(application.name, "Application name")
+    database = server/readDatabaseConfiguration(root)
+    if database == null or database.type != "postgresql"
+        throw "Lango Boss requires the application's PostgreSQL database configuration"
+    targets = server/readJobRoutes(root)
+    for targets as target
+        name(target.queue, "Queue name")
+    schedules = []
+    file = path/join(root, "jobs.xml")
+    try
+        xml = fs/readFileSync(file, "utf8")
+        schedules = parseSchedules(xml, targets)
+    catch error
+        if error.code != "ENOENT"
+            throw error
+    return {
+        application: appName
+        root: root
+        database: database
+        targets: targets
+        schedules: schedules
+    }

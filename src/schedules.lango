@@ -1,0 +1,154 @@
+import "./validation"
+    attributes(tag, allowed)
+    empty(tag)
+    integer(value, fallback, minimum, maximum, name)
+    boolean(value, fallback, name)
+    name(value, label)
+import js "cron-parser" as cron
+import js global Intl
+import js global Object
+
+export parseSchedules(xml, targets)
+
+defaults()
+    return {
+        retryLimit: 3
+        retryDelay: 10
+        retryBackoff: true
+        retryDelayMax: 300
+        expireInSeconds: 900
+        failedRetentionSeconds: 604800
+    }
+
+retryFields()
+    return ["retryLimit", "retryDelay", "retryBackoff", "retryDelayMax", "expireInSeconds", "failedRetentionSeconds"]
+
+retryOptions(spec, base)
+    result = {
+        retryLimit: integer(spec.retryLimit, base.retryLimit, 0, 2147483647, "retryLimit")
+        retryDelay: integer(spec.retryDelay, base.retryDelay, 1, 2147483647, "retryDelay")
+        retryBackoff: boolean(spec.retryBackoff, base.retryBackoff, "retryBackoff")
+        retryDelayMax: integer(spec.retryDelayMax, base.retryDelayMax, 1, 2147483647, "retryDelayMax")
+        expireInSeconds: integer(spec.expireInSeconds, base.expireInSeconds, 1, 2147483, "expireInSeconds")
+        failedRetentionSeconds: integer(spec.failedRetentionSeconds, base.failedRetentionSeconds, 1, 2147483647, "failedRetentionSeconds")
+    }
+    if result.retryDelay > result.retryDelayMax
+        throw "retryDelay cannot exceed retryDelayMax"
+    return result
+
+timeZone(value)
+    if !is_string(value) or value.trim() != value or value == ""
+        throw "A valid time zone is required"
+    try
+        formatter = new Intl/DateTimeFormat("en", {
+            timeZone: value
+        })
+    catch error
+        throw "Invalid time zone: ${value}"
+    return value
+
+data(tag)
+    children = tag.children()
+    if children.length == 0
+        return {}
+    if children.length != 1 or children[0].tag() != "data"
+        throw "Job may contain only one data element"
+    child = children[0]
+    attributes(child, [])
+    if child.children().length != 0
+        throw "Job data must contain JSON text"
+    value = null
+    try
+        value = from_json(child.innerText())
+    catch error
+        throw "Job data must be valid JSON"
+    if value == null or !is_object(value) or is_array(value)
+        throw "Job data must be a JSON map"
+    return value
+
+targetFor(path, targets)
+    for targets as target
+        if target.path == path
+            return target
+    throw "Unknown job path: ${path}"
+
+parseSchedules(xml, targets)
+    root = xml2obj(xml)
+    if root.tag() != "jobs"
+        throw "Expected jobs root"
+    attributes(root, ["timeZone", "identity"])
+    if root.innerText().trim() != ""
+        throw "Jobs XML cannot contain text outside data elements"
+    zone = root.timeZone
+    if zone == null
+        zone = "UTC"
+    timeZone(zone)
+    profile = name(root.identity, "Jobs identity")
+    base = defaults()
+    seenDefaults = false
+    for root.children() as tag
+        if tag.tag() == "defaults"
+            if seenDefaults
+                throw "Duplicate jobs defaults"
+            seenDefaults = true
+            attributes(tag, retryFields())
+            empty(tag)
+            base = retryOptions(tag.attributes(), base)
+          else
+              if tag.tag() != "job"
+                  throw "Unknown jobs element: ${tag.tag()}"
+    seen = Object/create(null)
+    items = []
+    for root.children() as tag
+        if tag.tag() == "defaults"
+            continue
+        allowed = ["name", "path", "cron", "timeZone", "missed", "precision", "enabled"]
+        for retryFields() as field
+            allowed.add(field)
+        attributes(tag, allowed)
+        if tag.innerText().trim() != ""
+            throw "Job XML cannot contain text outside data"
+        spec = tag.attributes()
+        id = name(spec.name, "Job name")
+        if Object/hasOwn(seen, id)
+            throw "Duplicate job name: ${id}"
+        seen[id] = true
+        target = targetFor(spec.path, targets)
+        selectedZone = zone
+        if spec.timeZone != null
+            selectedZone = timeZone(spec.timeZone)
+        if !is_string(spec.cron) or spec.cron.trim() == ""
+            throw "Job cron expression is required: ${id}"
+        try
+            cron/CronExpressionParser/parse(spec.cron, {
+                tz: selectedZone
+            })
+        catch error
+            throw "Invalid job cron expression: ${id}"
+        missed = spec.missed
+        if missed == null
+            missed = "skip"
+        missedValues = ["skip", "once"]
+        if !missedValues.includes(missed)
+            throw "Job missed must be skip or once"
+        precision = spec.precision
+        if precision == null
+            precision = "minute"
+        precisions = ["minute", "second"]
+        if !precisions.includes(precision)
+            throw "Job precision must be minute or second"
+        retry = retryOptions(spec, base)
+        items.add({
+            name: id
+            path: target.path
+            queue: target.queue
+            identity: profile
+            cron: spec.cron
+            timeZone: selectedZone
+            missed: missed
+            precision: precision
+            enabled: boolean(spec.enabled, true, "enabled")
+            data: data(tag)
+            retry: retry
+        })
+    return items

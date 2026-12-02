@@ -1,0 +1,164 @@
+import "../schedules"
+    parseSchedules(xml, targets)
+import js "@lango-project/lango-boss" as api
+import js "node:fs" as fs
+import js "node:path" as path
+import js "node:assert/strict" as check
+import js "node:child_process" as children
+import js global process
+
+targets()
+    return [
+        {
+            path: "/reports/create"
+            queue: "reports"
+        }
+    ]
+
+test "schedule defaults and overrides are independent of XML ordering"
+    xml = <jobs identity="job_user" timeZone="Europe/Istanbul">
+        <job name="daily" path="/reports/create" cron="0 3 * * *" missed="once">
+            <data>{"kind":"daily","nested":{"enabled":true}}</data>
+        </job>
+        <defaults retryLimit="5" retryDelay="20"/>
+        <job name="frequent" path="/reports/create" cron="*/10 * * * * *" timeZone="UTC" precision="second" retryLimit="0" enabled="false"/>
+    </jobs>
+    result = parseSchedules("${xml}", targets())
+    assert result.length == 2
+    assert result[0].identity == "job_user"
+    assert result[0].queue == "reports"
+    assert result[0].retry.retryLimit == 5
+    assert result[0].retry.retryDelay == 20
+    assert result[0].retry.retryDelayMax == 300
+    assert result[0].retry.expireInSeconds == 900
+    assert result[0].retry.failedRetentionSeconds == 604800
+    assert result[0].timeZone == "Europe/Istanbul"
+    assert result[0].data.nested.enabled
+    assert result[0].missed == "once"
+    assert result[1].enabled == false
+    assert result[1].retry.retryLimit == 0
+    assert result[1].timeZone == "UTC"
+    assert result[1].precision == "second"
+    check/deepStrictEqual(result[1].data, {})
+
+test "accepted fallback values are used without a defaults element"
+    xml = <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"/></jobs>
+    item = parseSchedules("${xml}", targets())[0]
+    assert item.timeZone == "UTC"
+    assert item.precision == "minute"
+    assert item.missed == "skip"
+    assert item.enabled
+    check/deepStrictEqual(item.retry, {
+        retryLimit: 3
+        retryDelay: 10
+        retryBackoff: true
+        retryDelayMax: 300
+        expireInSeconds: 900
+        failedRetentionSeconds: 604800
+    })
+
+test "CDATA job data preserves XML special characters"
+    xml = fs/readFileSync("src/test/fixtures/jobs.xml", "utf8")
+    item = parseSchedules(xml, targets())[0]
+    assert item.data.message == "A < B & C"
+    assert item.data.count == 2
+
+test "unknown, ambiguous or unsafe schedule declarations fail before database startup"
+    cases = [
+        <jobs/>,
+        <jobs identity="job_user" typo="true"/>,
+        <jobs identity="job_user"><unknown/></jobs>,
+        <jobs identity="job_user"><defaults/><defaults/></jobs>,
+        <jobs identity="job_user"><defaults>text</defaults></jobs>,
+        <jobs identity="job_user"><defaults retryLimit="-1"/></jobs>,
+        <jobs identity="job_user"><defaults retryDelay="1.5"/></jobs>,
+        <jobs identity="job_user"><defaults retryBackoff="yes"/></jobs>,
+        <jobs identity="job_user"><defaults retryDelay="301"/></jobs>,
+        <jobs identity="job_user"><job path="/reports/create" cron="0 3 * * *"/></jobs>,
+        <jobs identity="job_user"><job name="daily" path="/missing" cron="0 3 * * *"/></jobs>,
+        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="invalid"/></jobs>,
+        <jobs identity="job_user" timeZone="invalid"><job name="daily" path="/reports/create" cron="0 3 * * *"/></jobs>,
+        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *" missed="all"/></jobs>,
+        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *" precision="hour"/></jobs>,
+        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *" enabled="yes"/></jobs>,
+        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *" retryDelay="301"/></jobs>,
+        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"/><job name="daily" path="/reports/create" cron="0 4 * * *"/></jobs>,
+        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"><data>[]</data></job></jobs>,
+        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"><data>null</data></job></jobs>,
+        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"><data>invalid JSON</data></job></jobs>,
+        <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"><data><nested/></data></job></jobs>
+    ]
+    for cases as xml
+        action = ()
+            capture xml
+            parseSchedules("${xml}", targets())
+        check/throws(action)
+
+fixture()
+    dir = fs/mkdtempSync(path/resolve(".test-output", "application-"))
+    fs/writeFileSync(path/join(dir, "package.json"), to_json({
+        name: "@test/reports"
+        type: "module"
+    }))
+    fs/writeFileSync(path/join(dir, "handlers.mjs"), "")
+    xml = <deploy><database type="postgresql" connectionEnv="LANGO_BOSS_CONFIG_TEST_DB"/></deploy>
+    fs/writeFileSync(path/join(dir, "deploy.xml"), "${xml}")
+    xml = <routes><job path="/reports/create" module="./handlers.mjs" handler="create" queue="reports" policy="anonymous"/></routes>
+    fs/writeFileSync(path/join(dir, "routes.xml"), "${xml}")
+    return dir
+
+remove(dir)
+    fs/rmSync(dir, {
+        recursive: true
+        force: true
+    })
+    return null
+
+test "public configuration and CLI share Server database settings without connecting or leaking secrets"
+    process.env.LANGO_BOSS_CONFIG_TEST_DB = "postgresql://test:secret@127.0.0.1:1/unavailable"
+    dir = fixture()
+    try
+        result = api/loadConfiguration(dir)
+        assert result.application == "@test/reports"
+        assert result.database.connection == process.env.LANGO_BOSS_CONFIG_TEST_DB
+        assert result.targets[0].module == path/join(dir, "handlers.mjs")
+        assert result.schedules.length == 0
+        xml = <jobs identity="job_user"><job name="daily" path="/reports/create" cron="0 3 * * *"/></jobs>
+        fs/writeFileSync(path/join(dir, "jobs.xml"), "${xml}")
+        result = api/loadConfiguration(dir)
+        assert result.schedules[0].queue == "reports"
+        command = children/spawnSync(process.execPath, [path/resolve("dist/cli.mjs"), "check", dir], {
+            encoding: "utf8"
+        })
+        assert command.status == 0
+        assert command.stdout.includes("1 job routes, 1 schedules")
+        assert !command.stdout.includes("secret")
+        assert !command.stderr.includes("secret")
+        xml = <deploy><database type="sqlite" file="app.sqlite"/></deploy>
+        fs/writeFileSync(path/join(dir, "deploy.xml"), "${xml}")
+        action = ()
+            capture dir
+            capture api
+            api/loadConfiguration(dir)
+        check/throws(action)
+        command = children/spawnSync(process.execPath, [path/resolve("dist/cli.mjs"), "check", dir], {
+            encoding: "utf8"
+        })
+        assert command.status == 1
+        assert command.stderr.includes("requires")
+    finally
+        remove(dir)
+
+test "a present invalid jobs file is rejected instead of treated as missing"
+    process.env.LANGO_BOSS_CONFIG_TEST_DB = "postgresql://127.0.0.1:1/unavailable"
+    dir = fixture()
+    try
+        xml = <jobs identity="job_user"><job name="daily" path="/unknown" cron="0 3 * * *"/></jobs>
+        fs/writeFileSync(path/join(dir, "jobs.xml"), "${xml}")
+        action = ()
+            capture dir
+            capture api
+            api/loadConfiguration(dir)
+        check/throws(action)
+    finally
+        remove(dir)

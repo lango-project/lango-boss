@@ -1,0 +1,93 @@
+# Lango Boss
+
+PostgreSQL-backed jobs and queues for Lango applications, built on pg-boss.
+
+This package is under development. The initial implementation loads and validates application configuration. Queue submission, execution, scheduling reconciliation, identity providers, and management operations are not implemented yet.
+
+Requires Node.js 24 or later. Source and tests are written in Lango; generated JavaScript is emitted under `dist/`.
+
+## Configuration
+
+Use the same application directory and `deploy.xml` as Lango Server. Boss does not have a separate database connection setting and requires PostgreSQL.
+
+```xml
+<deploy>
+    <database type="postgresql" connectionEnv="APP_DATABASE_URL"/>
+</deploy>
+```
+
+The application needs a `package.json` with a nonempty, stable `name`. Define internal targets in `routes.xml`:
+
+```xml
+<routes>
+    <job path="/reports/create"
+         module="@app/reports"
+         handler="createReport"
+         queue="reports"
+         policy="login"/>
+</routes>
+```
+
+These targets are separate from HTTP endpoints. Module names resolve from the application or included route package. Job paths must be exact. Groups and route includes preserve Server's module and policy inheritance.
+
+An optional `jobs.xml` describes schedules:
+
+```xml
+<jobs identity="job_user" timeZone="UTC">
+    <defaults retryLimit="3" retryDelay="10" retryBackoff="true"
+              retryDelayMax="300" expireInSeconds="900"
+              failedRetentionSeconds="604800"/>
+    <job name="daily-report" path="/reports/create" cron="0 3 * * *"
+         timeZone="Europe/Istanbul" missed="once">
+        <data><![CDATA[{"reportType":"daily"}]]></data>
+    </job>
+</jobs>
+```
+
+`identity` names an application-defined system identity, not a PostgreSQL role. The initial configuration checker validates its syntax; verifying that the profile exists and resolving its permissions belong to execution preparation, which is not implemented yet.
+
+## Check configuration
+
+After building the package:
+
+```sh
+node dist/cli.mjs check /path/to/application
+```
+
+The installed command is `lango-boss check /path/to/application`. It checks configuration without connecting to PostgreSQL or executing handlers. Invalid configuration exits with status 1. The report contains counts, not database credentials or job data.
+
+Library usage:
+
+```lango
+import js "@lango-project/lango-boss" as boss
+
+inspect(directory)
+    config = boss/loadConfiguration(directory)
+    return {
+        application: config.application
+        jobs: config.targets.length
+        schedules: config.schedules.length
+    }
+```
+
+The returned `database` includes credentials resolved from the environment. Do not log or return the complete configuration to clients.
+
+## Development
+
+```sh
+npm install
+npm test
+```
+
+This initial version requires the current Lango Server implementation with `readDatabaseConfiguration`, `readJobRoutes`, and internal `<job>` support. The registry's existing 0.2.3 release does not contain these additions yet. Until the next Server release, build and install a local Server archive for development:
+
+```sh
+cd ../lango-server
+npm run build
+npm pack --ignore-scripts --pack-destination /tmp
+cd ../lango-boss
+npm install /tmp/lango-project-lango-server-0.2.3.tgz --no-save --package-lock=false --ignore-scripts
+npm test
+```
+
+Before publishing Boss, raise its Server dependency to the release containing these additions and regenerate the lockfile. No global npm link is required.

@@ -1,0 +1,45 @@
+import js global Number
+import js global RegExp
+
+export attributes(tag, allowed)
+export empty(tag)
+export integer(value, fallback, minimum, maximum, name)
+export boolean(value, fallback, name)
+export name(value, label)
+
+attributes(tag, allowed)
+    for tag.attributes() as key: value
+        if !allowed.includes(key)
+            throw "Unknown ${tag.tag()} attribute: ${key}"
+    return null
+
+empty(tag)
+    if tag.children().length != 0 or tag.innerText().trim() != ""
+        throw "Expected an empty ${tag.tag()} element"
+    return null
+
+integer(value, fallback, minimum, maximum, name)
+    if value == null
+        return fallback
+    pattern = new RegExp("^[0-9]+$")
+    if !is_string(value) or !pattern.test(value)
+        throw "${name} must be an integer"
+    result = Number(value)
+    if !Number/isSafeInteger(result) or result < minimum or result > maximum
+        throw "${name} must be between ${minimum} and ${maximum}"
+    return result
+
+boolean(value, fallback, name)
+    if value == null
+        return fallback
+    if value != "true" and value != "false"
+        throw "${name} must be true or false"
+    return value == "true"
+
+name(value, label)
+    if !is_string(value) or value.trim() != value or value == "" or value.length > 200
+        throw "${label} must be a nonempty name of at most 200 characters"
+    pattern = new RegExp("[\\x00-\\x1f\\x7f]")
+    if pattern.test(value)
+        throw "${label} cannot contain control characters"
+    return value

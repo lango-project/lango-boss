@@ -1,0 +1,18 @@
+import "./configuration"
+    loadConfiguration(directory)
+import js global process
+
+export main(args)
+
+main(args)
+    if args.length != 2 or args[0] != "check"
+        process.stderr.write("Usage: lango-boss check <application-directory>\n")
+        process.exitCode = 1
+        return null
+    try
+        config = loadConfiguration(args[1])
+        println("${config.application}: ${config.targets.length} job routes, ${config.schedules.length} schedules; configuration valid")
+    catch error
+        process.stderr.write("Lango Boss configuration check failed: ${error}\n")
+        process.exitCode = 1
+    return null

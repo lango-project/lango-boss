@@ -1,0 +1,7 @@
+import "./configuration"
+    alias configuration = loadConfiguration(directory)
+
+export loadConfiguration(directory)
+
+loadConfiguration(directory)
+    return configuration(directory)
