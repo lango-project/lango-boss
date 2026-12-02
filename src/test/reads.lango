@@ -1,0 +1,576 @@
+import js "@lango-project/lango-boss" as api
+import js "@lango-project/lango-server" as server
+import js "pg" as pg
+import js "pg-boss" as pgBoss
+import "../namespace"
+    schemaName(application)
+import js "node:fs" as fs
+import js "node:path" as path
+import js "node:crypto" as crypto
+import js "node:assert/strict" as check
+import js global process
+import js global fetch
+import js global Promise
+import js global Date
+import js global Object
+import js global setTimeout
+import js global URL
+
+fixture()
+    if process.env.LANGO_TEST_POSTGRES == null
+        throw "Set LANGO_TEST_POSTGRES to an isolated PostgreSQL test database"
+    dir = fs/mkdtempSync(path/resolve(".test-output", "reads-"))
+    application = "@test/reads-${crypto/randomUUID()}"
+    fs/writeFileSync(path/join(dir, "package.json"), to_json({
+        name: application
+        type: "module"
+    }))
+    scope = path/join(dir, "node_modules", "@lango-project")
+    fs/mkdirSync(scope, {
+        recursive: true
+    })
+    fs/symlinkSync(process.cwd(), path/join(scope, "lango-boss"), "dir")
+    fs/symlinkSync(path/resolve("node_modules/@lango-project/lango-server"), path/join(scope, "lango-server"), "dir")
+    module = path/resolve(".test-output/read_handlers.mjs")
+    address = new URL(process.env.LANGO_TEST_POSTGRES)
+    dataSchema = "${schemaName(application)}_data"
+    address.searchParams.set("options", "-c search_path=${dataSchema}")
+    process.env.LANGO_READ_TEST_CONNECTION = address.toString()
+    xml = <deploy><database type="postgresql" connectionEnv="LANGO_READ_TEST_CONNECTION"/></deploy>
+    fs/writeFileSync(path/join(dir, "deploy.xml"), "${xml}")
+    xml = <routes>
+        <job path="/read" module="${module}" handler="handle" queue="operations" policy="anonymous"/>
+        <job path="/report" module="${module}" handler="handle" queue="reports" policy="reports"/>
+        <job path="/fresh" module="${module}" handler="handle" queue="reports" policy="reports" reauthSeconds="60"/>
+    </routes>
+    fs/writeFileSync(path/join(dir, "routes.xml"), "${xml}")
+    return {
+        root: dir
+        module: module
+        application: application
+        schema: schemaName(application)
+        observer: new pg/Client({
+            connectionString: process.env.LANGO_TEST_POSTGRES
+        })
+        boss: new api/Boss(dir)
+        dataSchema: dataSchema
+        driver: new pgBoss/PgBoss({
+            connectionString: process.env.LANGO_TEST_POSTGRES
+            schema: schemaName(application)
+            schedule: false
+            supervise: false
+            registerInstance: false
+        })
+        source: {
+            kind: "user"
+            clientId: "client-a"
+            userId: "alice"
+            grantId: "grant-a"
+        }
+        executor: null
+    }
+
+withFixture(run)
+    app = fixture()
+    return chain app.observer.connect()
+      then(ignored)
+        capture app
+        return app.observer.query("create schema ${app.dataSchema}; create table ${app.dataSchema}.read_clients (client_id text primary key, user_id text, grant_id text, policies text, authenticated_at bigint)")
+      then(ignored)
+        capture app
+        return principal(app, "alice", "grant-a", ["reports"])
+      then(ignored)
+        capture app
+        return app.boss.start()
+      then(ignored)
+        capture app
+        return app.driver.start()
+      then(ignored)
+        capture app
+        app.executor = app.boss.executor({
+            identity: {
+                module: app.module
+                handler: "identity"
+            }
+            workers: 1
+        })
+        return app.executor.start()
+      then(ignored)
+        capture app
+        capture run
+        return run(app)
+      finally
+        capture app
+        if app.executor != null
+            return app.executor.close()
+        return null
+      finally
+        capture app
+        return app.driver.stop()
+      finally
+        capture app
+        return app.boss.close()
+      finally
+        capture app
+        return app.observer.query("drop schema if exists ${app.schema} cascade; drop schema if exists ${app.dataSchema} cascade")
+      finally
+        capture app
+        return app.observer.end()
+      finally
+        capture app
+        capture fs
+        fs/rmSync(app.root, {
+            recursive: true
+            force: true
+        })
+
+principal(app, userId, grantId, policies, clientId = "client-a", stamp = null)
+    if stamp == null
+        stamp = Date/now()
+    app.source = {
+        kind: "user"
+        clientId: clientId
+    }
+    if userId != null
+        app.source.userId = userId
+    if grantId != null
+        app.source.grantId = grantId
+    return app.observer.query("insert into ${app.dataSchema}.read_clients (client_id, user_id, grant_id, policies, authenticated_at) values ($1, $2, $3, $4, $5) on conflict (client_id) do update set user_id = excluded.user_id, grant_id = excluded.grant_id, policies = excluded.policies, authenticated_at = excluded.authenticated_at", [clientId, userId, grantId, to_json(policies), stamp])
+
+call(app, action, id = null, options = null)
+    return app.executor.execute({
+        id: "read-${crypto/randomUUID()}"
+        path: "/read"
+        input: {
+            action: action
+            id: id
+            options: options
+        }
+        source: app.source
+    })
+
+store(app, state = "completed", output = null, path = "/report", source = null, application = null)
+    if source == null
+        source = app.source
+    if application == null
+        application = app.application
+    return chain app.driver.send("reports", {
+        version: 1
+        application: application
+        path: path
+        input: {
+            secret: "private input"
+        }
+        source: source
+        failedRetentionSeconds: 604800
+    }, {
+        deleteAfterSeconds: 0
+    })
+      then(id)
+        capture app
+        capture state
+        capture output
+        return app.observer.query("update ${app.schema}.job set state = $2::${app.schema}.job_state, output = $3::jsonb where id = $1 returning id", [id, state, to_json(output)])
+      then(result)
+        row = result.rows[0]
+        return row.id
+
+seed(app, remaining)
+    if remaining == 0
+        return Promise/resolve(null)
+    return chain store(app)
+      then(ignored)
+        capture app
+        capture remaining
+        return seed(app, remaining - 1)
+
+test "owner reads preserve false and null results without exposing stored input or source"
+    run = (app)
+        return chain store(app, "completed", {
+            version: 1
+            value: false
+        })
+          then(id)
+            capture app
+            app.jobId = id
+            return call(app, "get", id)
+          then(result)
+            capture app
+            assert result.id == app.jobId
+            assert result.resultAvailable == true
+            assert result.result == false
+            assert result.input == null
+            assert result.source == null
+            return store(app, "completed", {
+                version: 1
+                value: null
+            })
+          then(id)
+            capture app
+            return call(app, "callback", id)
+          then(result)
+            capture app
+            assert result.resultAvailable == true
+            assert result.result == null
+            return store(app, "created")
+          then(id)
+            capture app
+            return call(app, "get", id)
+          then(result)
+            assert result.state == "created"
+            assert result.resultAvailable == false
+    return withFixture(run)
+
+test "owner reads require matching client user grant and current target permission"
+    run = (app)
+        return chain store(app)
+          then(id)
+            capture app
+            app.jobId = id
+            return principal(app, "alice", "grant-a", ["reports"], "client-b")
+          then(ignored)
+            capture app
+            return call(app, "get", app.jobId)
+          then(result)
+            capture app
+            assert result == null
+            return principal(app, "bob", "grant-b", ["reports"])
+          then(ignored)
+            capture app
+            return call(app, "get", app.jobId)
+          then(result)
+            capture app
+            assert result == null
+            return principal(app, "alice", "new-grant", ["reports"])
+          then(ignored)
+            capture app
+            return call(app, "get", app.jobId)
+          then(result)
+            capture app
+            assert result == null
+            return principal(app, null, null, ["reports"])
+          then(ignored)
+            capture app
+            return call(app, "get", app.jobId)
+          then(result)
+            capture app
+            assert result == null
+            return principal(app, "alice", "grant-a", [])
+          then(ignored)
+            capture app
+            return call(app, "get", app.jobId)
+          then(result)
+            capture app
+            assert result == null
+            return principal(app, "alice", "grant-a", ["reports"])
+          then(ignored)
+            capture app
+            return call(app, "get", app.jobId)
+          then(result)
+            assert result != null
+    return withFixture(run)
+
+test "freshness missing targets foreign applications and unknown IDs do not disclose jobs"
+    run = (app)
+        return chain store(app, "completed", null, "/fresh")
+          then(id)
+            capture app
+            app.freshId = id
+            return principal(app, "alice", "grant-a", ["reports"], "client-a", 1)
+          then(ignored)
+            capture app
+            return call(app, "get", app.freshId)
+          then(result)
+            capture app
+            assert result == null
+            return store(app, "completed", null, "/removed")
+          then(id)
+            capture app
+            return call(app, "get", id)
+          then(result)
+            capture app
+            assert result == null
+            return store(app, "completed", null, "/report", null, "@another/application")
+          then(id)
+            capture app
+            return call(app, "get", id)
+          then(result)
+            capture app
+            assert result == null
+            return call(app, "get", "not-a-uuid")
+          then(result)
+            capture app
+            capture crypto
+            assert result == null
+            return call(app, "get", crypto/randomUUID())
+          then(result)
+            assert result == null
+    return withFixture(run)
+
+test "anonymous jobs are client and identity scoped and system jobs require management access"
+    run = (app)
+        return chain principal(app, null, null, ["reports"])
+          then(ignored)
+            capture app
+            return store(app)
+          then(id)
+            capture app
+            app.anonymousId = id
+            return call(app, "get", id)
+          then(result)
+            capture app
+            assert result != null
+            return principal(app, "alice", "grant-a", ["reports", "boss.manage"])
+          then(ignored)
+            capture app
+            return call(app, "get", app.anonymousId)
+          then(result)
+            capture app
+            assert result == null
+            return store(app, "completed", null, "/report", {
+                kind: "system"
+                identity: "job_user"
+            })
+          then(id)
+            capture app
+            app.systemId = id
+            return call(app, "get", id)
+          then(result)
+            capture app
+            assert result == null
+            return call(app, "job", app.systemId)
+          then(result)
+            assert result.source.identity == "job_user"
+    return withFixture(run)
+
+test "management requires boss.manage and list summaries omit payloads and foreign records"
+    run = (app)
+        return chain store(app, "failed", {
+            version: 1
+            error: {
+                code: "InvalidReport"
+                permanent: true
+            }
+        })
+          then(id)
+            capture app
+            capture check
+            app.jobId = id
+            return check/rejects(call(app, "job", id))
+          then(ignored)
+            capture app
+            capture check
+            return check/rejects(call(app, "jobs"))
+          then(ignored)
+            capture app
+            return principal(app, "alice", "grant-a", ["boss.manage"])
+          then(ignored)
+            capture app
+            return store(app, "completed", null, "/report", null, "@another/application")
+          then(ignored)
+            capture app
+            return call(app, "jobs", null, {
+                queue: "reports"
+                path: "/report"
+                state: "failed"
+            })
+          then(page)
+            capture app
+            assert page.items.length == 1
+            assert page.nextCursor == null
+            row = page.items[0]
+            assert row.id == app.jobId
+            assert row.input == null
+            assert row.output == null
+            assert row.result == null
+            assert row.source == null
+            return call(app, "job", app.jobId)
+          then(result)
+            assert result.input.secret == "private input"
+            assert result.source.clientId == "client-a"
+            assert result.error.code == "InvalidReport"
+            assert result.error.permanent == true
+    return withFixture(run)
+
+test "native failure output is hidden and completed status alone does not imply a result"
+    run = (app)
+        return chain store(app, "failed", {
+            message: "private native error"
+            stack: "private stack"
+        })
+          then(id)
+            capture app
+            return call(app, "get", id)
+          then(result)
+            capture app
+            assert result.error == null
+            assert result.resultAvailable == false
+            assert !to_json(result).includes("private")
+            return store(app, "completed", {})
+          then(id)
+            capture app
+            return call(app, "get", id)
+          then(result)
+            assert result.state == "completed"
+            assert result.resultAvailable == false
+    return withFixture(run)
+
+test "cursor traversal retains microseconds and survives deletion of its anchor"
+    run = (app)
+        return chain principal(app, "alice", "grant-a", ["boss.manage"])
+          then(ignored)
+            capture app
+            return store(app)
+          then(id)
+            capture app
+            app.firstId = id
+            return store(app)
+          then(id)
+            capture app
+            app.secondId = id
+            return store(app)
+          then(id)
+            capture app
+            app.thirdId = id
+            return app.observer.query("update ${app.schema}.job set created_on = case id when $1::uuid then '2026-01-01T00:00:00.123003Z'::timestamptz when $2::uuid then '2026-01-01T00:00:00.123002Z'::timestamptz else '2026-01-01T00:00:00.123001Z'::timestamptz end", [app.firstId, app.secondId])
+          then(ignored)
+            capture app
+            return call(app, "jobs", null, {
+                limit: 1
+            })
+          then(page)
+            capture app
+            assert page.items.length == 1
+            row = page.items[0]
+            assert row.id == app.firstId
+            assert row.createdAt == "2026-01-01T00:00:00.123003Z"
+            app.cursor = page.nextCursor
+            return app.driver.deleteJob("reports", app.firstId)
+          then(ignored)
+            capture app
+            return store(app)
+          then(ignored)
+            capture app
+            return call(app, "jobs", null, {
+                limit: 2
+                cursor: app.cursor
+            })
+          then(page)
+            capture app
+            assert page.items.length == 2
+            row = page.items[0]
+            assert row.id == app.secondId
+            next = page.items[1]
+            assert next.id == app.thirdId
+            assert page.nextCursor == null
+    return withFixture(run)
+
+test "job list bounds and cursor filter binding reject unsafe or ambiguous options"
+    run = (app)
+        return chain principal(app, "alice", "grant-a", ["boss.manage"])
+          then(ignored)
+            capture app
+            return store(app)
+          then(ignored)
+            capture app
+            return store(app)
+          then(ignored)
+            capture app
+            return call(app, "jobs", null, {
+                limit: 1
+                state: "completed"
+            })
+          then(page)
+            capture app
+            capture check
+            app.cursor = page.nextCursor
+            return check/rejects(call(app, "jobs", null, {
+                cursor: app.cursor
+                state: "failed"
+            }))
+          then(ignored)
+            capture app
+            capture check
+            return check/rejects(call(app, "jobs", null, {
+                cursor: "not-a-cursor"
+            }))
+          then(ignored)
+            capture app
+            capture check
+            return check/rejects(call(app, "jobs", null, {
+                limit: 201
+            }))
+          then(ignored)
+            capture app
+            capture check
+            return check/rejects(call(app, "jobs", null, {
+                offset: 1
+            }))
+          then(ignored)
+            capture app
+            return call(app, "jobs", null, {
+                limit: 200
+                queue: "reports' OR 1=1 --"
+            })
+          then(page)
+            assert page.items.length == 0
+    return withFixture(run)
+
+test "reads share the send transaction preserve application search path and reject stale scopes"
+    run = (app)
+        return chain call(app, "transaction")
+          then(result)
+            capture app
+            assert result.job.state == "created"
+            assert result.clients == 1
+            app.jobId = result.job.id
+            return call(app, "get", app.jobId)
+          then(result)
+            capture app
+            assert result == null
+            return call(app, "failedTransaction", app.jobId)
+          then(rejected)
+            capture app
+            assert rejected == true
+            return call(app, "retain")
+          then(ignored)
+            capture app
+            capture check
+            return check/rejects(call(app, "reuse", app.jobId))
+    return withFixture(run)
+
+test "default pages are bounded to fifty and equal timestamps paginate without duplicates"
+    run = (app)
+        return chain principal(app, "alice", "grant-a", ["boss.manage"])
+          then(ignored)
+            capture app
+            return seed(app, 51)
+          then(ignored)
+            capture app
+            return app.observer.query("update ${app.schema}.job set created_on = '2026-01-01T00:00:00.123456Z'::timestamptz")
+          then(ignored)
+            capture app
+            return call(app, "jobs")
+          then(page)
+            capture app
+            assert page.items.length == 50
+            app.seen = []
+            for page.items as row
+                app.seen.add(row.id)
+            return call(app, "jobs", null, {
+                cursor: page.nextCursor
+            })
+          then(page)
+            capture app
+            assert page.items.length == 1
+            row = page.items[0]
+            assert !app.seen.includes(row.id)
+            assert page.nextCursor == null
+            return call(app, "jobs", null, {
+                limit: 200
+            })
+          then(page)
+            assert page.items.length == 51
+            assert page.nextCursor == null
+    return withFixture(run)
+

@@ -8,9 +8,19 @@ import "./worker"
 export loadConfiguration(directory)
 export global Boss
 export global Worker
+export jobs(options = null)
+export job(id)
 
 global Boss = BossClass
 global Worker = WorkerClass
 
 loadConfiguration(directory)
     return configuration(directory)
+
+jobs(options = null)
+    context queue
+    return queue.jobs(options)
+
+job(id)
+    context queue
+    return queue.job(id)

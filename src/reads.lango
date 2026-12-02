@@ -1,0 +1,274 @@
+import js global Date
+import js global Number
+import js global Object
+import js global RegExp
+import js global Buffer
+import "./namespace"
+    schemaName(application)
+
+export readJob(settings, db, token, id, management = false)
+export readJobs(settings, db, token, options)
+
+usable(db)
+    state = db.transactionState()
+    if state != null and state != "active"
+        throw "Job reads require a usable transaction"
+    return null
+
+manager(token)
+    if !token.hasPolicy("boss.manage")
+        throw "Boss management policy required: boss.manage"
+    return null
+
+uuid(value)
+    pattern = new RegExp("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+    return is_string(value) and pattern.test(value)
+
+owned(source, token)
+    if source == null or !is_object(source) or is_array(source) or source.kind != "user" or source.identity != null
+        return false
+    if !is_string(source.clientId) or source.clientId == ""
+        return false
+    if source.clientId != token.clientId?
+        return false
+    for ["userId", "grantId"] as key
+        expected = source[key]
+        if expected != null and (!is_string(expected) or expected == "")
+            return false
+        if expected != token.get(key)
+            return false
+    return true
+
+permitted(settings, path, queue, token)
+    for settings.targets as target
+        if target.path == path and target.queue == queue
+            if target.policy != "anonymous" and !token.hasPolicy(target.policy)
+                return false
+            if target.reauthSeconds > 0
+                stamp = token.get("authenticatedAt")
+                now = Date/now()
+                if !Number/isSafeInteger(stamp) or stamp < 0 or stamp > now or now - stamp >= target.reauthSeconds * 1000
+                    return false
+            return true
+    return false
+
+invoke(settings, scope, action, input)
+    context db = scope
+    schema = schemaName(settings.application)
+    if action == "job"
+        single = SQL
+            select id::text, name as queue, data->>'path' as path, state::text,
+                retry_count as "retryCount", retry_limit as "retryLimit",
+                to_char(created_on at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "createdAt",
+                to_char(start_after at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "startAfter",
+                to_char(started_on at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "startedAt",
+                to_char(completed_on at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "completedAt",
+                data->'input' as input, data->'source' as source, output
+            from ${schema}.job
+            where id = :id::uuid and data->>'application' = :application
+                and data->'version' = '1'::jsonb
+            limit 2
+        single.id = input.id
+        single.application = settings.application
+        single.execute()
+        if !single.next()
+            return null
+        result = summary(single)
+        result.input = single.input
+        result.source = single.source
+        result.output = single.output
+        if single.next()
+            return null
+        return result
+    listing = SQL
+        select id::text, name as queue, data->>'path' as path, state::text,
+            retry_count as "retryCount", retry_limit as "retryLimit",
+            to_char(created_on at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "createdAt",
+            to_char(start_after at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "startAfter",
+            to_char(started_on at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "startedAt",
+            to_char(completed_on at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "completedAt"
+        from ${schema}.job
+        where data->>'application' = :application and data->'version' = '1'::jsonb
+            and (:queue::text is null or name = :queue)
+            and (:path::text is null or data->>'path' = :path)
+            and (:state::text is null or state::text = :state)
+            and (:cursorTime::timestamptz is null or (created_on, id, name) < (:cursorTime::timestamptz, :cursorId::uuid, :cursorQueue::text))
+        order by created_on desc, id desc, name desc
+        limit :limit
+    listing.application = settings.application
+    listing.queue = input.queue
+    listing.path = input.path
+    listing.state = input.state
+    listing.limit = input.limit
+    listing.cursorTime = null
+    listing.cursorId = null
+    listing.cursorQueue = null
+    if input.position != null
+        listing.cursorTime = input.position.createdAt
+        listing.cursorId = input.position.id
+        listing.cursorQueue = input.position.name
+    listing.execute()
+    rows = []
+    loop while listing.next()
+        rows.add(summary(listing))
+    return rows
+
+readJob(settings, db, token, id, management = false)
+    usable(db)
+    if management
+        manager(token)
+    if !uuid(id)
+        return null
+    row = invoke(settings, db, "job", {
+        id: id
+    })
+    if row == null
+        return null
+    if !management and (!owned(row.source, token) or !permitted(settings, row.path, row.queue, token))
+        return null
+    result = summary(row)
+    result.resultAvailable = false
+    result.result = null
+    result.error = null
+    output = row.output
+    if output != null and is_object(output) and !is_array(output) and output.version == 1
+        if row.state == "completed" and Object/hasOwn(output, "value")
+            result.resultAvailable = true
+            result.result = output.value
+        if row.state == "failed" and output.error != null and is_object(output.error)
+            if is_string(output.error.code) and is_bool(output.error.permanent)
+                result.error = {
+                    code: output.error.code
+                    permanent: output.error.permanent
+                }
+    if management
+        result.input = row.input
+        result.source = safeSource(row.source)
+    return result
+
+safeSource(source)
+    result = {}
+    if source == null or !is_object(source) or is_array(source)
+        return null
+    for ["kind", "clientId", "userId", "grantId", "identity"] as field
+        if is_string(source[field])
+            result[field] = source[field]
+    return result
+
+summary(row)
+    return {
+        id: row.id
+        queue: row.queue
+        path: row.path
+        state: row.state
+        retryCount: row.retryCount
+        retryLimit: row.retryLimit
+        createdAt: row.createdAt
+        startAfter: row.startAfter
+        startedAt: row.startedAt
+        completedAt: row.completedAt
+    }
+
+filters(options)
+    if options == null
+        options = {}
+    if !is_object(options) or is_array(options)
+        throw "Job list options must be a map"
+    allowed = ["queue", "path", "state", "limit", "cursor"]
+    for options as key: value
+        if !allowed.includes(key)
+            throw "Unknown job list option: ${key}"
+    result = {
+        queue: null
+        path: null
+        state: null
+        limit: 50
+        cursor: null
+    }
+    for ["queue", "path", "state"] as field
+        value = options[field]
+        if value != null
+            if !is_string(value) or value == "" or value.length > 2048
+                throw "Invalid job list filter: ${field}"
+            result[field] = value
+    states = ["created", "retry", "active", "completed", "cancelled", "failed"]
+    if result.state != null and !states.includes(result.state)
+        throw "Invalid job state filter"
+    if options.limit != null
+        if !Number/isSafeInteger(options.limit) or options.limit < 1 or options.limit > 200
+            throw "Job list limit must be between 1 and 200"
+        result.limit = options.limit
+    if options.cursor != null
+        if !is_string(options.cursor) or options.cursor.length == 0 or options.cursor.length > 8192
+            throw "Invalid job cursor"
+        result.cursor = options.cursor
+    return result
+
+decodeCursor(settings, selected)
+    if selected.cursor == null
+        return null
+    try
+        bytes = Buffer/from(selected.cursor, "base64url")
+        if bytes.toString("base64url") != selected.cursor
+            throw "Invalid encoding"
+        value = from_json(bytes.toString("utf8"))
+        if value == null or !is_object(value) or is_array(value)
+            throw "Invalid cursor"
+        if value.version != 1 or value.application != settings.application
+            throw "Wrong cursor scope"
+        for ["queue", "path", "state"] as field
+            if !Object/hasOwn(value, field) or value[field] != selected[field]
+                throw "Changed cursor filters"
+        pattern = new RegExp("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$")
+        if !is_string(value.createdAt) or !pattern.test(value.createdAt) or !uuid(value.id) or !is_string(value.name)
+            throw "Invalid cursor position"
+        stamp = Date/parse(value.createdAt)
+        if !Number/isFinite(stamp)
+            throw "Invalid cursor time"
+        date = new Date(stamp)
+        if date.toISOString() != "${value.createdAt.slice(0, 23)}Z"
+            throw "Invalid cursor time"
+        if value.name.length == 0 or value.name.length > 200
+            throw "Invalid cursor queue"
+        return value
+    catch error
+        throw "Invalid job cursor"
+
+encodeCursor(settings, selected, row)
+    return Buffer/from(to_json({
+        version: 1
+        application: settings.application
+        queue: selected.queue
+        path: selected.path
+        state: selected.state
+        createdAt: row.createdAt
+        id: row.id
+        name: row.queue
+    }), "utf8").toString("base64url")
+
+readJobs(settings, db, token, options)
+    usable(db)
+    manager(token)
+    selected = filters(options)
+    cursor = decodeCursor(settings, selected)
+    rows = invoke(settings, db, "jobs", {
+        queue: selected.queue
+        path: selected.path
+        state: selected.state
+        limit: selected.limit + 1
+        position: cursor
+    })
+    items = []
+    last = null
+    for rows as row
+        if items.length == selected.limit
+            break
+        items.add(summary(row))
+        last = row
+    next = null
+    if rows.length > selected.limit
+        next = encodeCursor(settings, selected, last)
+    return {
+        items: items
+        nextCursor: next
+    }

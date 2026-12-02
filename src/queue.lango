@@ -1,11 +1,17 @@
 import js global Date
 import js global Number
+import "./reads"
+    readJob(settings, db, token, id, management = false)
+    readJobs(settings, db, token, options)
 
 export createQueue(settings)
 
 class QueueSender(settings, db, token)
     methods
         send(path, input)
+        get(id)
+        job(id)
+        jobs(options = null)
 
 createQueue(settings)
     context db
@@ -18,6 +24,15 @@ QueueSender(settings, db, token)
     @settings = from_json(to_json(settings))
     @db = db
     @token = token
+
+QueueSender:get(id)
+    return readJob(@settings, @db, @token, id)
+
+QueueSender:job(id)
+    return readJob(@settings, @db, @token, id, true)
+
+QueueSender:jobs(options = null)
+    return readJobs(@settings, @db, @token, options)
 
 QueueSender:send(path, input)
     target = null

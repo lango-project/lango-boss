@@ -73,7 +73,7 @@ Workers use pg-boss per-job dispositions, with the fetched attempt retained for 
 
 Terminal disposition uses pg-boss's `deadletter` result internally. With the standard queues created here and no dead-letter destination configured, the original job simply ends in `failed`; no separate dead-letter application queue is required.
 
-Success is stored as an internal `{ version: 1, value: output }` envelope, preserving null, false, scalars, arrays, and maps without confusing them with missing output. Controlled failure output contains `{ version: 1, error: { code, permanent } }`; application input, tokens, and stack traces are not copied into that failure record. Native infrastructure failures can still be recorded by pg-boss itself. Public status/result APIs are not implemented yet.
+Success is stored as an internal `{ version: 1, value: output }` envelope, preserving null, false, scalars, arrays, and maps without confusing them with missing output. Controlled failure output contains `{ version: 1, error: { code, permanent } }`; application input, tokens, and stack traces are not copied into that failure record. Native infrastructure failures can still be recorded by pg-boss itself. Public [status/result reads](reads.md) expose recognized results and controlled error codes without exposing native messages or stacks.
 
 Per-job completion and failure carry the claimed retry count. If an earlier handler returns after its job was reclaimed, its disposition cannot complete or fail the newer active attempt. The Executor additionally responds to claim-loss cancellation to stop further local work where possible. This does not reverse side effects already committed.
 
@@ -85,6 +85,6 @@ Shutdown first stops new queue fetches. Accepted local executions get the config
 
 ## Current limits
 
-Administrative/status APIs are not implemented yet. Reconciliation preserves the registry's persistent pause flag; a public pause/resume operation is subsequent work. Retention cleanup works independently of schedule configuration and stops with the Worker.
+Administrative retry/cancel and queue/schedule operations are not implemented yet. Reconciliation preserves the registry's persistent pause flag; a public pause/resume operation is subsequent work. Retention cleanup works independently of schedule configuration and stops with the Worker.
 
 For the underlying settlement and heartbeat contracts, see the [pg-boss worker API](https://pgboss.io/api/workers).
