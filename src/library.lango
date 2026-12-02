@@ -10,6 +10,14 @@ export global Boss
 export global Worker
 export jobs(options = null)
 export job(id)
+export retry(id)
+export cancel(id)
+export queues(options = null)
+export schedules(options = null)
+export pauseQueue(name)
+export resumeQueue(name)
+export pauseSchedule(name)
+export resumeSchedule(name)
 
 global Boss = BossClass
 global Worker = WorkerClass
@@ -24,3 +32,35 @@ jobs(options = null)
 job(id)
     context queue
     return queue.job(id)
+
+retry(id)
+    context queue
+    return queue.manage("retry", id)
+
+cancel(id)
+    context queue
+    return queue.manage("cancel", id)
+
+queues(options = null)
+    context queue
+    return queue.manage("queues", null, options)
+
+schedules(options = null)
+    context queue
+    return queue.manage("schedules", null, options)
+
+pauseQueue(name)
+    context queue
+    return queue.manage("pauseQueue", name)
+
+resumeQueue(name)
+    context queue
+    return queue.manage("resumeQueue", name)
+
+pauseSchedule(name)
+    context queue
+    return queue.manage("pauseSchedule", name)
+
+resumeSchedule(name)
+    context queue
+    return queue.manage("resumeSchedule", name)

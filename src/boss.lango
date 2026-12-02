@@ -5,6 +5,8 @@ import "./driver"
     prepareQueues(driver, targets)
     queueProvider(config)
 import js "@lango-project/lango-server" as server
+import "./management"
+    prepareManagement(config)
 import js global Promise
 import js global Object
 
@@ -34,6 +36,8 @@ Boss:prepare()
     return chain @driver.start()
       then(ignored)
         return prepareQueues(@driver, @config.targets)
+      then(ignored)
+        return prepareManagement(@config)
       then(ignored)
         if @state != "starting"
             throw "Boss closed during startup"

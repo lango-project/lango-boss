@@ -112,4 +112,4 @@ createReport(input)
 
 Create the executor through `producer.executor(settings)` to prepare the sender after the attempt's live identity has been resolved. Job handlers and nested Lango callbacks then use queue just like HTTP handlers. No browser context or HTTP response is synthesized.
 
-The producer prepares storage and sends jobs. The same queue scope provides owner-scoped `queue.get(id)`; package management functions provide authorized listing and detail. See [status and results](reads.md). [Worker](worker.md) provides consumption, settlement, schedule reconciliation, and retention cleanup separately. Administrative retry/cancel and queue/schedule management remain implementation work.
+The producer prepares storage and sends jobs. The same queue scope provides owner-scoped `queue.get(id)`; package functions provide authorized listing/detail and [audited management operations](management.md). See [status and results](reads.md). [Worker](worker.md) provides consumption, settlement, schedule reconciliation, retention cleanup, and active claim interruption separately.

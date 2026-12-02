@@ -1,0 +1,302 @@
+import "./namespace"
+    schemaName(application)
+import "./reads"
+    usable(db)
+    manager(token)
+    uuid(value)
+import "./validation"
+    name(value, label)
+import "./schedule_sync"
+    initializeSchedules(schema)
+    alias scheduleOperation = operation(schema, action, queue, key, item = null)
+import js "@lango-project/lango-server" as server
+import js global Object
+import js global Number
+
+export prepareManagement(config)
+export manage(settings, scope, token, action, target = null, options = null)
+
+prepareManagement(config)
+    action = ()
+        capture config
+        return initializeManagement(config)
+    return server/withDatabase(config.root, action)
+
+initializeManagement(config)
+    schema = schemaName(config.application)
+    start_trans()
+    try
+        scheduleLock(config.application)
+        initializeSchedules(schema)
+        queues = SQL
+            create table if not exists ${schema}.lango_managed_queues (
+                name text primary key, created_at timestamptz not null default now()
+            )
+        queues.execute()
+        audit = SQL
+            create table if not exists ${schema}.lango_management_audit (
+                id bigserial primary key, occurred_at timestamptz not null default now(),
+                application text not null, action text not null, target text not null,
+                actor jsonb not null, outcome jsonb not null
+            )
+        audit.execute()
+        for config.targets as item
+            store = SQL
+                insert into ${schema}.lango_managed_queues (name) values (:name) on conflict do nothing
+            store.name = item.queue
+            store.execute()
+        commit_trans()
+    catch error
+        rollback_trans()
+        throw error
+    return null
+
+scheduleLock(application)
+    query = SQL
+        select pg_advisory_xact_lock(hashtextextended(:name, 0))
+    query.name = "lango-boss:schedules:${application}"
+    query.execute()
+    return null
+
+actor(token)
+    result = {}
+    for ["clientId", "userId", "grantId", "identity"] as field
+        value = token.get(field)
+        if is_string(value)
+            result[field] = value
+    return result
+
+manage(settings, scope, token, action, target = null, options = null)
+    usable(scope)
+    context db = scope
+    context log
+    try
+        manager(token)
+    catch error
+        log.warn("Boss management denied action=${to_json(action)} actor=${to_json(actor(token))}")
+        throw error
+    schema = schemaName(settings.application)
+    if action == "queues" or action == "schedules"
+        return inventory(settings.application, schema, action, options)
+    operations = ["retry", "cancel", "pauseQueue", "resumeQueue", "pauseSchedule", "resumeSchedule"]
+    if !operations.includes(action)
+        throw "Unknown Boss management operation"
+    if action == "retry" or action == "cancel"
+        if !uuid(target)
+            return null
+      else
+          name(target, "Management target")
+    own = db.transactionState() == null
+    if own
+        start_trans()
+    try
+        result = null
+        switch action
+          case "retry"
+          case "cancel"
+              result = changeJob(settings, schema, action, target)
+          case "pauseQueue"
+          case "resumeQueue"
+              result = changeQueue(schema, action, target)
+          case "pauseSchedule"
+          case "resumeSchedule"
+              scheduleLock(settings.application)
+              result = changeSchedule(settings, schema, action, target)
+        appendAudit(settings.application, schema, token, action, target, result)
+        if own
+            commit_trans()
+        log.debug("Boss management staged action=${action} target=${to_json(target)} actor=${to_json(actor(token))}")
+        return result
+    catch error
+        if own
+            rollback_trans()
+        log.err("Boss management failed action=${action} target=${to_json(target)} actor=${to_json(actor(token))}: ${error}")
+        throw error
+
+native(schema, action, queue, id = null)
+    context db
+    return db.invoke({
+        module: "@lango-project/lango-boss/management-transaction"
+        handler: "apply"
+    }, {
+        schema: schema
+        action: action
+        queue: queue
+        id: id
+    })
+
+changeJob(settings, schema, action, id)
+    query = SQL
+        select name, state::text, data->>'path' as path, retry_limit
+        from ${schema}.job where id = :id::uuid
+            and data->>'application' = :application and data->'version' = '1'::jsonb
+        order by name limit 2 for update
+    query.id = id
+    query.application = settings.application
+    query.execute()
+    if !query.next()
+        return null
+    queue = query.name
+    before = query.state
+    path = query.path
+    limit = query.retry_limit
+    if query.next()
+        return null
+    changed = false
+    reason = null
+    state = before
+    if action == "retry" and before == "failed"
+        available = false
+        for settings.targets as item
+            if item.path == path and item.queue == queue
+                available = true
+        if !available
+            reason = "TargetUnavailable"
+          else
+              if limit == 2147483647
+                  reason = "RetryLimitExceeded"
+                else
+                    native(schema, action, queue, id)
+                    state = "retry"
+                    changed = true
+    if action == "cancel" and (before == "created" or before == "retry" or before == "active")
+        native(schema, action, queue, id)
+        state = "cancelled"
+        changed = true
+    return {
+        id: id
+        queue: queue
+        previousState: before
+        state: state
+        changed: changed
+        cancellationRequested: changed and before == "active"
+        reason: reason
+    }
+
+changeQueue(schema, action, target)
+    query = SQL
+        select q.paused_on is not null as paused from ${schema}.queue q
+        join ${schema}.lango_managed_queues m on q.name = m.name
+        where q.name = :name for update of q
+    query.name = target
+    query.execute()
+    if !query.next()
+        return null
+    paused = action == "pauseQueue"
+    changed = query.paused != paused
+    if changed
+        native(schema, action, target)
+    return {
+        name: target
+        paused: paused
+        changed: changed
+    }
+
+changeSchedule(settings, schema, action, target)
+    query = SQL
+        select queue, key, paused, definition from ${schema}.lango_schedule_definitions
+        where name = :name and present = true for update
+    query.name = target
+    query.execute()
+    if !query.next()
+        return null
+    paused = action == "pauseSchedule"
+    changed = query.paused != paused
+    item = Object/assign({}, query.definition, {
+        application: settings.application
+    })
+    if changed
+        if !paused and item.enabled
+            scheduleOperation(schema, "upsert", query.queue, query.key, item)
+          else
+              scheduleOperation(schema, "remove", query.queue, query.key)
+        store = SQL
+            update ${schema}.lango_schedule_definitions set paused = :paused, updated_at = now() where name = :name
+        store.name = target
+        store.paused = paused
+        store.execute()
+    return {
+        name: target
+        paused: paused
+        enabled: item.enabled
+        effectiveEnabled: item.enabled and !paused
+        changed: changed
+    }
+
+appendAudit(application, schema, token, action, target, result)
+    query = SQL
+        insert into ${schema}.lango_management_audit (application, action, target, actor, outcome)
+        values (:application, :action, :target, :actor::jsonb, :outcome::jsonb)
+    query.application = application
+    query.action = action
+    query.target = target
+    query.actor = to_json(actor(token))
+    query.outcome = to_json(result)
+    query.execute()
+    return null
+
+inventory(application, schema, action, options)
+    if options == null
+        options = {}
+    if !is_object(options) or is_array(options)
+        throw "Inventory options must be a map"
+    for options as field: value
+        if field != "limit" and field != "cursor"
+            throw "Unknown inventory option: ${field}"
+    limit = options.limit
+    if limit == null
+        limit = 50
+    if !Number/isSafeInteger(limit) or limit < 1 or limit > 200
+        throw "Inventory limit must be between 1 and 200"
+    after = options.cursor
+    if after != null
+        name(after, "Inventory cursor")
+    rows = []
+    if action == "queues"
+        queues = SQL
+            select q.name, q.paused_on is not null as paused,
+                (select count(*)::integer from ${schema}.job j where j.name = q.name and j.data->>'application' = :application and j.data->'version' = '1'::jsonb and j.state in ('created', 'retry')) as queued,
+                (select count(*)::integer from ${schema}.job j where j.name = q.name and j.data->>'application' = :application and j.data->'version' = '1'::jsonb and j.state = 'active') as active,
+                (select count(*)::integer from ${schema}.job j where j.name = q.name and j.data->>'application' = :application and j.data->'version' = '1'::jsonb and j.state = 'failed') as failed
+            from ${schema}.queue q join ${schema}.lango_managed_queues m on m.name = q.name
+            where (:after::text is null or q.name > :after) order by q.name limit :limit
+        queues.after = after
+        queues.application = application
+        queues.limit = limit + 1
+        queues.execute()
+        loop while queues.next()
+            rows.add({
+                name: queues.name
+                paused: queues.paused
+                queued: queues.queued
+                active: queues.active
+                failed: queues.failed
+            })
+      else
+          schedules = SQL
+              select name, queue, paused, definition from ${schema}.lango_schedule_definitions
+              where present = true and (:after::text is null or name > :after) order by name limit :limit
+          schedules.after = after
+          schedules.limit = limit + 1
+          schedules.execute()
+          loop while schedules.next()
+              item = schedules.definition
+              rows.add({
+                  name: schedules.name
+                  queue: schedules.queue
+                  path: item.path
+                  cron: item.cron
+                  timeZone: item.timeZone
+                  enabled: item.enabled
+                  paused: schedules.paused
+                  effectiveEnabled: item.enabled and !schedules.paused
+              })
+    cursor = null
+    if rows.length > limit
+        rows.pop()
+        last = rows[rows.length - 1]
+        cursor = last.name
+    return {
+        items: rows
+        nextCursor: cursor
+    }

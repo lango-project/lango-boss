@@ -58,7 +58,7 @@ Multiple replicas share database claims and occurrence cursors. A replica alread
 
 Application and schedule names map to stable hashed pg-boss keys, so scoped npm names and human-readable schedule names work without adopting native key character restrictions. The registry keeps the original name and owning queue/key. Removing or moving a definition only removes its previously owned native schedule. It never deletes already queued jobs or unrelated native schedules. A new definition colliding with an unowned native key is rejected atomically.
 
-The registry retains removed definitions as tombstones and preserves its operational `paused` flag across reconciliation, restarts, and removal/reintroduction. A paused job or `enabled="false"` has no native schedule. Enabling XML does not override an operational pause. A public management API for setting or clearing that flag is not implemented yet; direct edits to internal tables are not a supported application API.
+The registry retains removed definitions as tombstones and preserves its operational `paused` flag across reconciliation, restarts, and removal/reintroduction. A paused job or `enabled="false"` has no native schedule. Enabling XML does not override an operational pause. Use the authorized [pauseSchedule/resumeSchedule management functions](management.md#schedule-pause-and-resume); direct edits to internal tables are not a supported application API.
 
 ## Authorization and downtime
 

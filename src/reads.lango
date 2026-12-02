@@ -8,6 +8,9 @@ import "./namespace"
 
 export readJob(settings, db, token, id, management = false)
 export readJobs(settings, db, token, options)
+export usable(db)
+export manager(token)
+export uuid(value)
 
 usable(db)
     state = db.transactionState()

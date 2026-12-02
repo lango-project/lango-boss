@@ -3,6 +3,8 @@ import js global Number
 import "./reads"
     readJob(settings, db, token, id, management = false)
     readJobs(settings, db, token, options)
+import "./management"
+    alias management = manage(settings, scope, token, action, target = null, options = null)
 
 export createQueue(settings)
 
@@ -12,6 +14,7 @@ class QueueSender(settings, db, token)
         get(id)
         job(id)
         jobs(options = null)
+        manage(action, target = null, options = null)
 
 createQueue(settings)
     context db
@@ -33,6 +36,9 @@ QueueSender:job(id)
 
 QueueSender:jobs(options = null)
     return readJobs(@settings, @db, @token, options)
+
+QueueSender:manage(action, target = null, options = null)
+    return management(@settings, @db, @token, action, target, options)
 
 QueueSender:send(path, input)
     target = null

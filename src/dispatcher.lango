@@ -1,16 +1,19 @@
 import "./envelope"
     executionTask(config, queue, job)
 import js global Promise
+import js global AbortSignal
+import "./claim_watch"
+    class ClaimWatch
 
 export class Dispatcher(config, executor)
     methods
-        run(queue, jobs)
+        run(queue, jobs, driver = null)
 
 Dispatcher(config, executor)
     @config = config
     @executor = executor
 
-Dispatcher:run(queue, jobs)
+Dispatcher:run(queue, jobs, driver = null)
     context log
     if !is_array(jobs) or jobs.length != 1
         return Promise/reject("Dispatcher requires a single claimed job")
@@ -28,8 +31,13 @@ Dispatcher:run(queue, jobs)
             }
         })])
     log.debug("[jobId=${job.id}] queue=${queue} path=${task.path} dispatching attempt=${task.attempt}")
+    watch = new ClaimWatch(driver, queue, job)
+    watch.start()
+    signal = watch.signal?
+    if job.signal != null
+        signal = AbortSignal/any([signal, job.signal])
     return chain @executor.execute(task, {
-        signal: job.signal
+        signal: signal
         timeoutMs: job.expireInSeconds * 1000
     })
       then(value)
@@ -55,6 +63,9 @@ Dispatcher:run(queue, jobs)
                 permanent: permanent
             }
         })]
+      finally
+        capture watch
+        return watch.close()
 
 outcome(id, state, output)
     return {

@@ -1,0 +1,58 @@
+import js global AbortController
+import js global Promise
+import js global setTimeout
+import js global clearTimeout
+
+export class ClaimWatch(driver, queue, job)
+    properties
+        signal?
+    methods
+        start()
+        close()
+
+ClaimWatch(driver, queue, job)
+    @driver = driver
+    @queue = queue
+    @job = job
+    @controller = new AbortController()
+    @timer = null
+    @pending = null
+    @closed = false
+
+ClaimWatch:signal?
+    return @controller.signal
+
+ClaimWatch:start()
+    if @driver == null or @closed
+        return null
+    fire = ()
+        @timer = null
+        @pending = check()
+        @pending = chain @pending
+          catch(error)
+            context log
+            log.err("[jobId=${@job.id}] queue=${@queue} Claim check failed: ${error}")
+          finally
+            start()
+    @timer = setTimeout(fire, 1000)
+    @timer.unref()
+    return null
+
+ClaimWatch:check()
+    return chain Promise/resolve(null)
+      then(ignored)
+        return @driver.touch(@queue, [@job])
+      then(result)
+        if result.settled != null and !result.settled.includes(@job.id)
+            context log
+            log.debug("[jobId=${@job.id}] queue=${@queue} Claim ended; aborting local execution")
+            @closed = true
+            @controller.abort()
+        return null
+
+ClaimWatch:close()
+    @closed = true
+    if @timer != null
+        clearTimeout(@timer)
+        @timer = null
+    return Promise/resolve(@pending)

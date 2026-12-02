@@ -1,0 +1,28 @@
+import js "pg-boss" as pgBoss
+
+export apply(db, input)
+
+apply(db, input)
+    boss = new pgBoss/PgBoss({
+        db: db
+        schema: input.schema
+        migrate: false
+        supervise: false
+        schedule: false
+        registerInstance: false
+    })
+    switch input.action
+      case "retry"
+          return boss.retry(input.queue, input.id, {
+              db: db
+          })
+      case "cancel"
+          return boss.cancel(input.queue, input.id, {
+              db: db
+          })
+      case "pauseQueue"
+          return boss.pauseQueue(input.queue)
+      case "resumeQueue"
+          return boss.resumeQueue(input.queue)
+      else
+          throw "Unknown management operation"

@@ -94,7 +94,7 @@ Reads use the queue context's existing PostgreSQL scope, including its transacti
 
 Scope checks happen on every call. Reusing a sender after its request/job scope closes throws `DatabaseScopeClosed`; a failed/rollback-only transaction is also rejected. Database failures propagate, rather than being disguised as an empty list or null.
 
-The SQL adapter targets the pinned pg-boss schema. These internal table queries are not an application extension API. Retry, cancel, queue/schedule management, and management-action auditing are separate implementation steps.
+The SQL adapter targets the pinned pg-boss schema. These internal table queries are not an application extension API. See [management](management.md) for retry, cancel, queue/schedule operations, and transactional mutation auditing. Read-access audit logging remains application-managed.
 
 Page limits bound returned summaries, not database scan cost. Large histories and frequent status polling still need query-plan/index measurements for the application's workload; this step does not add a secondary status registry or performance benchmark.
 

@@ -6,6 +6,8 @@ import js "node:crypto" as crypto
 import js global Object
 
 export synchronizeSchedules(config)
+export initializeSchedules(schema)
+export operation(schema, action, queue, key, item = null)
 
 synchronizeSchedules(config)
     action = ()
@@ -48,7 +50,7 @@ synchronize(config)
             select pg_advisory_xact_lock(hashtextextended(:name, 0))
         lock.name = "lango-boss:schedules:${config.application}"
         lock.execute()
-        initialize()
+        initializeSchedules(schema)
         stamp = fingerprint(config.schedules)
         current = SQL
             select application, revision, fingerprint from lango_schedule_state where id = 1 for update
@@ -76,16 +78,16 @@ synchronize(config)
         throw error
     return null
 
-initialize()
+initializeSchedules(schema)
     state = SQL
-        create table if not exists lango_schedule_state (
+        create table if not exists ${schema}.lango_schedule_state (
             id integer primary key check (id = 1), application text not null,
             revision integer not null, fingerprint text not null,
             updated_at timestamptz not null default now()
         )
     state.execute()
     entries = SQL
-        create table if not exists lango_schedule_definitions (
+        create table if not exists ${schema}.lango_schedule_definitions (
             name text primary key, queue text not null, key text not null,
             definition jsonb not null, paused boolean not null default false,
             present boolean not null default true,

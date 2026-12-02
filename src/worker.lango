@@ -10,6 +10,8 @@ import "./schedule_sync"
     synchronizeSchedules(config)
 import "./retention"
     class Retention
+import "./management"
+    prepareManagement(config)
 import js "node:crypto" as crypto
 import js "@lango-project/lango-server" as server
 import js global Number
@@ -91,6 +93,8 @@ Worker:launch()
       then(ignored)
         return prepareQueues(@driver, @config.targets)
       then(ignored)
+        return prepareManagement(@config)
+      then(ignored)
         return @executor.start()
       then(ignored)
         return validateSchedules()
@@ -158,7 +162,7 @@ Worker:subscribe(pending, queue)
             throw "Worker closed during startup"
         handler = (jobs)
             capture queue
-            return @dispatcher.run(queue, jobs)
+            return @dispatcher.run(queue, jobs, @driver)
         return @driver.work(queue, {
             includeMetadata: true
             perJobResults: true

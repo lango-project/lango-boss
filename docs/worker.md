@@ -61,7 +61,7 @@ A claimed record must carry a version-1 envelope for this application, a path re
 
 The executor receives the actual job ID and `retryCount + 1` as the attempt number. It resolves live identity before calling the handler. No browser JWT is reconstructed or extended, and input fields cannot grant permissions or select a system profile. Multiple worker processes use the same database claims; there is no process-local authority cache.
 
-Job timeout comes from the claimed pg-boss expiration metadata. The Executor also receives pg-boss's AbortSignal. Expiration or detected claim loss can therefore abort waiting/running execution and terminate blocking local code. New submissions carry a 30-second heartbeat; pg-boss maintains it during execution. Older records without a heartbeat remain bounded by their expiration. Heartbeat detection and supervisor recovery are periodic, so claim loss is not an instantaneous notification.
+Job timeout comes from the claimed pg-boss expiration metadata. The Executor receives the native AbortSignal combined with a local claim watcher's signal. The watcher checks the fetched attempt with pg-boss's fenced `touch()` about once per second, including jobs without a native heartbeat interval. Detected cancellation or claim loss aborts waiting/running execution and terminates blocking local code. New submissions also carry a 30-second native heartbeat. A failed database check is logged and does not imply loss of authority; expiration remains independently bounded. See [active cancellation](management.md#active-cancellation) for timing and side-effect limits.
 
 ## Outcomes
 
@@ -85,6 +85,6 @@ Shutdown first stops new queue fetches. Accepted local executions get the config
 
 ## Current limits
 
-Administrative retry/cancel and queue/schedule operations are not implemented yet. Reconciliation preserves the registry's persistent pause flag; a public pause/resume operation is subsequent work. Retention cleanup works independently of schedule configuration and stops with the Worker.
+Management operations are available through the package's authorized [management API](management.md). Retention cleanup works independently of schedule configuration and stops with the Worker. Full process/node loss and network-partition fault injection, workload/index measurements, and release packaging remain separate validation work.
 
 For the underlying settlement and heartbeat contracts, see the [pg-boss worker API](https://pgboss.io/api/workers).

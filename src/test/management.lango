@@ -1,0 +1,622 @@
+import js "@lango-project/lango-boss" as api
+import js "@lango-project/lango-server" as server
+import js "pg" as pg
+import js "pg-boss" as pgBoss
+import "../schedule_sync"
+    synchronizeSchedules(config)
+import "../configuration"
+    loadConfiguration(directory)
+import "../namespace"
+    schemaName(application)
+    scheduleKey(application, name)
+import js "node:fs" as fs
+import js "node:path" as path
+import js "node:crypto" as crypto
+import js "node:assert/strict" as check
+import js global process
+import js global fetch
+import js global Promise
+import js global Date
+import js global Object
+import js global setTimeout
+import js global URL
+
+fixture()
+    if process.env.LANGO_TEST_POSTGRES == null
+        throw "Set LANGO_TEST_POSTGRES to an isolated PostgreSQL test database"
+    dir = fs/mkdtempSync(path/resolve(".test-output", "management-"))
+    application = "@test/management-${crypto/randomUUID()}"
+    fs/writeFileSync(path/join(dir, "package.json"), to_json({
+        name: application
+        type: "module"
+    }))
+    scope = path/join(dir, "node_modules", "@lango-project")
+    fs/mkdirSync(scope, {
+        recursive: true
+    })
+    fs/symlinkSync(process.cwd(), path/join(scope, "lango-boss"), "dir")
+    fs/symlinkSync(path/resolve("node_modules/@lango-project/lango-server"), path/join(scope, "lango-server"), "dir")
+    module = path/resolve(".test-output/management_handlers.mjs")
+    address = new URL(process.env.LANGO_TEST_POSTGRES)
+    dataSchema = "${schemaName(application)}_data"
+    address.searchParams.set("options", "-c search_path=${dataSchema}")
+    process.env.LANGO_READ_TEST_CONNECTION = address.toString()
+    xml = <deploy><database type="postgresql" connectionEnv="LANGO_READ_TEST_CONNECTION"/></deploy>
+    fs/writeFileSync(path/join(dir, "deploy.xml"), "${xml}")
+    xml = <routes>
+        <job path="/read" module="${module}" handler="handle" queue="operations" policy="anonymous"/>
+        <job path="/report" module="${module}" handler="work" queue="reports" policy="reports"/>
+        <job path="/fresh" module="${module}" handler="work" queue="reports" policy="reports" reauthSeconds="60"/>
+    </routes>
+    fs/writeFileSync(path/join(dir, "routes.xml"), "${xml}")
+    return {
+        root: dir
+        module: module
+        application: application
+        schema: schemaName(application)
+        observer: new pg/Client({
+            connectionString: process.env.LANGO_TEST_POSTGRES
+        })
+        boss: new api/Boss(dir)
+        dataSchema: dataSchema
+        driver: new pgBoss/PgBoss({
+            connectionString: process.env.LANGO_TEST_POSTGRES
+            schema: schemaName(application)
+            schedule: false
+            supervise: false
+            registerInstance: false
+        })
+        source: {
+            kind: "user"
+            clientId: "client-a"
+            userId: "alice"
+            grantId: "grant-a"
+        }
+        workers: []
+        executor: null
+    }
+
+withFixture(run)
+    app = fixture()
+    return chain app.observer.connect()
+      then(ignored)
+        capture app
+        return app.observer.query("create schema ${app.dataSchema}; create table ${app.dataSchema}.read_clients (client_id text primary key, user_id text, grant_id text, policies text, authenticated_at bigint); create table ${app.dataSchema}.management_effects (job_id text primary key, user_id text)")
+      then(ignored)
+        capture app
+        return principal(app, "alice", "grant-a", ["reports"])
+      then(ignored)
+        capture app
+        return app.boss.start()
+      then(ignored)
+        capture app
+        return app.driver.start()
+      then(ignored)
+        capture app
+        app.executor = app.boss.executor({
+            identity: {
+                module: app.module
+                handler: "identity"
+            }
+            workers: 2
+        })
+        return app.executor.start()
+      then(ignored)
+        capture app
+        capture run
+        return run(app)
+      finally
+        capture app
+        stops = []
+        for app.workers as worker
+            stops.add(worker.close())
+        return Promise/all(stops)
+      finally
+        capture app
+        if app.executor != null
+            return app.executor.close()
+        return null
+      finally
+        capture app
+        return app.driver.stop()
+      finally
+        capture app
+        return app.boss.close()
+      finally
+        capture app
+        return app.observer.query("drop schema if exists ${app.schema} cascade; drop schema if exists ${app.dataSchema} cascade")
+      finally
+        capture app
+        return app.observer.end()
+      finally
+        capture app
+        capture fs
+        fs/rmSync(app.root, {
+            recursive: true
+            force: true
+        })
+
+principal(app, userId, grantId, policies, clientId = "client-a", stamp = null)
+    if stamp == null
+        stamp = Date/now()
+    app.source = {
+        kind: "user"
+        clientId: clientId
+    }
+    if userId != null
+        app.source.userId = userId
+    if grantId != null
+        app.source.grantId = grantId
+    return app.observer.query("insert into ${app.dataSchema}.read_clients (client_id, user_id, grant_id, policies, authenticated_at) values ($1, $2, $3, $4, $5) on conflict (client_id) do update set user_id = excluded.user_id, grant_id = excluded.grant_id, policies = excluded.policies, authenticated_at = excluded.authenticated_at", [clientId, userId, grantId, to_json(policies), stamp])
+
+call(app, action, id = null, options = null)
+    return app.executor.execute({
+        id: "read-${crypto/randomUUID()}"
+        path: "/read"
+        input: {
+            action: action
+            id: id
+            options: options
+        }
+        source: app.source
+    })
+
+store(app, state = "completed", output = null, path = "/report", source = null, application = null)
+    if source == null
+        source = app.source
+    if application == null
+        application = app.application
+    return chain app.driver.send("reports", {
+        version: 1
+        application: application
+        path: path
+        input: {
+            secret: "private input"
+        }
+        source: source
+        failedRetentionSeconds: 604800
+    }, {
+        deleteAfterSeconds: 0
+    })
+      then(id)
+        capture app
+        capture state
+        capture output
+        return app.observer.query("update ${app.schema}.job set state = $2::${app.schema}.job_state, output = $3::jsonb where id = $1 returning id", [id, state, to_json(output)])
+      then(result)
+        row = result.rows[0]
+        return row.id
+
+seed(app, remaining)
+    if remaining == 0
+        return Promise/resolve(null)
+    return chain store(app)
+      then(ignored)
+        capture app
+        capture remaining
+        return seed(app, remaining - 1)
+
+admin(app)
+    return principal(app, "root", "admin-grant", ["boss.manage"], "client-admin")
+
+startWorker(app)
+    worker = new api/Worker(app.root, {
+        identity: {
+            module: app.module
+            handler: "identity"
+        }
+        workers: 1
+        pollingIntervalSeconds: 0.5
+        shutdownTimeoutMs: 2000
+    })
+    app.workers.add(worker)
+    return worker.start()
+
+waitState(app, id, state, deadline = null)
+    if deadline == null
+        deadline = Date/now() + 10000
+    return chain app.observer.query("select state::text, output, data from ${app.schema}.job where id = $1", [id])
+      then(result)
+        capture deadline
+        capture state
+        row = result.rows[0]
+        if row != null and row.state == state
+            return row
+        if Date/now() > deadline
+            throw "Timed out waiting for managed job state ${state}"
+        pending = new Promise((resolve)
+            setTimeout(resolve, 25)
+        )
+        return chain pending
+          then(ignored)
+            capture app
+            capture id
+            capture state
+            capture deadline
+            return waitState(app, id, state, deadline)
+
+waitReady(file, deadline = null)
+    if deadline == null
+        deadline = Date/now() + 10000
+    if fs/existsSync(file)
+        return Promise/resolve(null)
+    if Date/now() > deadline
+        throw "Timed out waiting for active handler"
+    pending = new Promise((resolve)
+        setTimeout(resolve, 25)
+    )
+    return chain pending
+      then(ignored)
+        capture file
+        capture deadline
+        return waitReady(file, deadline)
+
+jobsXml(app, revision = 1, enabled = true)
+    xml = <jobs identity="job_user" revision="${revision}">
+        <job name="daily" path="/report" cron="0 3 * * *" enabled="${enabled}"/>
+    </jobs>
+    fs/writeFileSync(path/join(app.root, "jobs.xml"), "${xml}")
+    return synchronizeSchedules(loadConfiguration(app.root))
+
+test "retry keeps original identity and atomically records the management actor"
+    run = (app)
+        return chain store(app, "failed")
+          then(id)
+            capture app
+            app.jobId = id
+            return admin(app)
+          then(ignored)
+            capture app
+            return call(app, "retry", app.jobId)
+          then(result)
+            capture app
+            assert result.changed == true
+            assert result.state == "retry"
+            return app.observer.query("select actor, outcome from ${app.schema}.lango_management_audit where action = 'retry'")
+          then(result)
+            capture app
+            row = result.rows[0]
+            assert row.actor.userId == "root"
+            assert row.actor.clientId == "client-admin"
+            assert row.outcome.state == "retry"
+            return startWorker(app)
+          then(ignored)
+            capture app
+            return waitState(app, app.jobId, "completed")
+          then(row)
+            assert row.data.source.userId == "alice"
+            assert row.data.source.grantId == "grant-a"
+            assert row.output.value.userId == "alice"
+    return withFixture(run)
+
+test "retried jobs still fail when the original principal has lost permission"
+    run = (app)
+        return chain store(app, "failed")
+          then(id)
+            capture app
+            app.jobId = id
+            return principal(app, "alice", "grant-a", [])
+          then(ignored)
+            capture app
+            return admin(app)
+          then(ignored)
+            capture app
+            return call(app, "retry", app.jobId)
+          then(result)
+            capture app
+            assert result.changed
+            return startWorker(app)
+          then(ignored)
+            capture app
+            return waitState(app, app.jobId, "failed")
+          then(row)
+            assert row.output.error.code == "Forbidden"
+            assert row.output.error.permanent == true
+            assert row.data.source.userId == "alice"
+    return withFixture(run)
+
+test "cancel and its audit entry roll back together and completed jobs stay unchanged"
+    run = (app)
+        return chain store(app, "created")
+          then(id)
+            capture app
+            app.jobId = id
+            return admin(app)
+          then(ignored)
+            capture app
+            return call(app, "rollbackCancel", app.jobId)
+          then(result)
+            capture app
+            assert result.changed
+            return app.observer.query("select state::text, (select count(*)::integer from ${app.schema}.lango_management_audit) as audits from ${app.schema}.job where id = $1", [app.jobId])
+          then(result)
+            capture app
+            row = result.rows[0]
+            assert row.state == "created"
+            assert row.audits == 0
+            return call(app, "cancel", app.jobId)
+          then(result)
+            capture app
+            assert result.changed
+            assert !result.cancellationRequested
+            return call(app, "cancel", app.jobId)
+          then(result)
+            capture app
+            assert !result.changed
+            return store(app, "completed", {
+                version: 1
+                value: false
+            })
+          then(id)
+            capture app
+            app.completedId = id
+            return call(app, "cancel", id)
+          then(result)
+            capture app
+            assert !result.changed
+            assert result.state == "completed"
+            return call(app, "retry", app.completedId)
+          then(result)
+            assert !result.changed
+            assert result.state == "completed"
+    return withFixture(run)
+
+test "concurrent retry operations grant one additional attempt and retain both audits"
+    run = (app)
+        return chain store(app, "failed")
+          then(id)
+            capture app
+            app.jobId = id
+            return admin(app)
+          then(ignored)
+            capture app
+            return Promise/all([call(app, "retry", app.jobId), call(app, "retry", app.jobId)])
+          then(results)
+            capture app
+            changes = 0
+            for results as result
+                if result.changed
+                    changes = changes + 1
+            assert changes == 1
+            return app.observer.query("select retry_limit, (select count(*)::integer from ${app.schema}.lango_management_audit where action = 'retry') as audits from ${app.schema}.job where id = $1", [app.jobId])
+          then(result)
+            row = result.rows[0]
+            assert row.retry_limit == 3
+            assert row.audits == 2
+    return withFixture(run)
+
+test "queue pause persists through startup allows submission and excludes unowned queues"
+    run = (app)
+        return chain admin(app)
+          then(ignored)
+            capture app
+            return app.driver.createQueue("unmanaged")
+          then(ignored)
+            capture app
+            return call(app, "pauseQueue", "reports")
+          then(result)
+            capture app
+            assert result.paused and result.changed
+            return call(app, "pauseQueue", "unmanaged")
+          then(result)
+            capture app
+            assert result == null
+            return store(app, "created", null, "/report", {
+                kind: "user"
+                clientId: "client-a"
+                userId: "alice"
+                grantId: "grant-a"
+            })
+          then(id)
+            capture app
+            app.jobId = id
+            return startWorker(app)
+          then(ignored)
+            capture app
+            return call(app, "queues")
+          then(page)
+            capture app
+            assert page.items.length == 2
+            row = page.items[1]
+            assert row.name == "reports"
+            assert row.paused == true
+            assert row.queued == 1
+            return call(app, "resumeQueue", "reports")
+          then(result)
+            capture app
+            assert result.changed and !result.paused
+            return waitState(app, app.jobId, "completed")
+    return withFixture(run)
+
+test "schedule management uses the deployed definition and preserves pause across reconciliation"
+    run = (app)
+        return chain admin(app)
+          then(ignored)
+            capture app
+            return jobsXml(app)
+          then(ignored)
+            capture app
+            return call(app, "rollbackPause", "daily")
+          then(result)
+            capture app
+            assert result.paused
+            return app.driver.getSchedule("reports", scheduleKey(app.application, "daily"))
+          then(row)
+            capture app
+            assert row != null
+            return call(app, "pauseSchedule", "daily")
+          then(result)
+            capture app
+            assert result.paused and result.changed
+            return jobsXml(app, 2)
+          then(ignored)
+            capture app
+            return call(app, "schedules")
+          then(page)
+            capture app
+            row = page.items[0]
+            assert row.paused and !row.effectiveEnabled
+            assert row.input == null
+            return app.driver.getSchedule("reports", scheduleKey(app.application, "daily"))
+          then(row)
+            capture app
+            assert row == null
+            return jobsXml(app, 3, false)
+          then(ignored)
+            capture app
+            return call(app, "resumeSchedule", "daily")
+          then(result)
+            capture app
+            assert !result.paused
+            assert !result.enabled and !result.effectiveEnabled
+            return app.driver.getSchedule("reports", scheduleKey(app.application, "daily"))
+          then(row)
+            capture app
+            assert row == null
+            return jobsXml(app, 4)
+          then(ignored)
+            capture app
+            return app.driver.getSchedule("reports", scheduleKey(app.application, "daily"))
+          then(row)
+            assert row != null
+    return withFixture(run)
+
+test "management gates every operation and scopes mutations and bounded inventories"
+    run = (app)
+        capture check
+        return chain check/rejects(call(app, "pauseQueue", "reports"))
+          then(ignored)
+            capture app
+            capture check
+            return check/rejects(call(app, "schedules"))
+          then(ignored)
+            capture app
+            return admin(app)
+          then(ignored)
+            capture app
+            return store(app, "created", null, "/report", null, "@another/application")
+          then(id)
+            capture app
+            return call(app, "cancel", id)
+          then(result)
+            capture app
+            assert result == null
+            return call(app, "queues", null, {
+                limit: 1
+            })
+          then(page)
+            capture app
+            assert page.items.length == 1
+            app.cursor = page.nextCursor
+            return call(app, "queues", null, {
+                cursor: app.cursor
+                limit: 1
+            })
+          then(page)
+            capture app
+            capture check
+            assert page.items.length == 1
+            assert page.nextCursor == null
+            return check/rejects(call(app, "queues", null, {
+                limit: 201
+            }))
+    return withFixture(run)
+
+test "active cancellation aborts a blocking legacy job without a native heartbeat"
+    run = (app)
+        capture path
+        app.ready = path/join(app.root, "active")
+        return chain store(app, "created")
+          then(id)
+            capture app
+            app.jobId = id
+            return app.observer.query("update ${app.schema}.job set data = jsonb_set(data, '{input}', $2::jsonb), heartbeat_seconds = null, expire_seconds = 30 where id = $1", [id, to_json({
+                block: true
+                ready: app.ready
+            })])
+          then(ignored)
+            capture app
+            return admin(app)
+          then(ignored)
+            capture app
+            return startWorker(app)
+          then(ignored)
+            capture app
+            return waitReady(app.ready)
+          then(ignored)
+            capture app
+            return call(app, "cancel", app.jobId)
+          then(result)
+            capture app
+            assert result.cancellationRequested
+            assert result.state == "cancelled"
+            return store(app, "created", null, "/report", {
+                kind: "user"
+                clientId: "client-a"
+                userId: "alice"
+                grantId: "grant-a"
+            })
+          then(id)
+            capture app
+            return waitState(app, id, "completed")
+          then(ignored)
+            capture app
+            return app.observer.query("select state::text, output, (select count(*)::integer from ${app.dataSchema}.management_effects where job_id = $1::text) as effects from ${app.schema}.job where id = $1::uuid", [app.jobId])
+          then(result)
+            row = result.rows[0]
+            assert row.state == "cancelled"
+            assert row.output == null
+            assert row.effects == 0
+    return withFixture(run)
+
+test "audit storage failure rolls back the native state change"
+    run = (app)
+        return chain store(app, "created")
+          then(id)
+            capture app
+            app.jobId = id
+            return admin(app)
+          then(ignored)
+            capture app
+            return app.observer.query("alter table ${app.schema}.lango_management_audit add constraint reject_cancel check (action <> 'cancel')")
+          then(ignored)
+            capture app
+            capture check
+            return check/rejects(call(app, "cancel", app.jobId))
+          then(ignored)
+            capture app
+            return app.observer.query("select state::text from ${app.schema}.job where id = $1", [app.jobId])
+          then(result)
+            row = result.rows[0]
+            assert row.state == "created"
+    return withFixture(run)
+
+test "concurrent XML reconciliation and pause serialize and resume uses the newest definition"
+    run = (app)
+        return chain admin(app)
+          then(ignored)
+            capture app
+            return jobsXml(app)
+          then(ignored)
+            capture app
+            capture fs
+            capture path
+            xml = <jobs identity="job_user" revision="2"><job name="daily" path="/report" cron="0 7 * * *"/></jobs>
+            fs/writeFileSync(path/join(app.root, "jobs.xml"), "${xml}")
+            config = loadConfiguration(app.root)
+            return Promise/all([call(app, "pauseSchedule", "daily"), synchronizeSchedules(config)])
+          then(ignored)
+            capture app
+            return app.driver.getSchedule("reports", scheduleKey(app.application, "daily"))
+          then(row)
+            capture app
+            assert row == null
+            return call(app, "resumeSchedule", "daily")
+          then(result)
+            capture app
+            assert result.changed and result.effectiveEnabled
+            return app.driver.getSchedule("reports", scheduleKey(app.application, "daily"))
+          then(row)
+            assert row.cron == "0 7 * * *"
+    return withFixture(run)
+

@@ -1,0 +1,131 @@
+import js "@lango-project/lango-boss" as boss
+import js global Promise
+import js global Number
+import js "node:fs" as fs
+
+export identity(input)
+export handle(input)
+export work(input)
+
+global saved = null
+
+identity(input)
+    if input.source.kind == "system"
+        if input.source.identity != "job_user"
+            return null
+        return {
+            identity: "job_user"
+            policies: ["boss.manage", "reports"]
+        }
+    query = SQL
+        select user_id, grant_id, policies, authenticated_at from read_clients where client_id = :clientId
+    query.clientId = input.source.clientId
+    query.execute()
+    if !query.next()
+        return null
+    result = {
+        clientId: input.source.clientId
+        policies: from_json(query.policies)
+        authenticatedAt: Number(query.authenticated_at)
+    }
+    if query.user_id != null
+        result.userId = query.user_id
+    if query.grant_id != null
+        result.grantId = query.grant_id
+    return result
+
+handle(input)
+    context queue
+    global saved
+    switch input.action
+      case "retry"
+          return boss/retry(input.id)
+      case "cancel"
+          return boss/cancel(input.id)
+      case "queues"
+          return boss/queues(input.options)
+      case "schedules"
+          return boss/schedules(input.options)
+      case "pauseQueue"
+          return boss/pauseQueue(input.id)
+      case "resumeQueue"
+          return boss/resumeQueue(input.id)
+      case "pauseSchedule"
+          return boss/pauseSchedule(input.id)
+      case "resumeSchedule"
+          return boss/resumeSchedule(input.id)
+      case "rollbackCancel"
+          start_trans()
+          outcome = boss/cancel(input.id)
+          rollback_trans()
+          return outcome
+      case "rollbackPause"
+          start_trans()
+          pausedOutcome = boss/pauseSchedule(input.id)
+          rollback_trans()
+          return pausedOutcome
+      case "get"
+          return queue.get(input.id)
+      case "job"
+          return boss/job(input.id)
+      case "jobs"
+          return boss/jobs(input.options)
+      case "callback"
+          return chain Promise/resolve(null)
+            then(ignored)
+              capture input
+              return queue.get(input.id)
+      case "retain"
+          saved = queue
+          return true
+      case "reuse"
+          return saved.get(input.id)
+      case "transaction"
+          start_trans()
+          id = queue.send("/report", {
+              secret: "transaction input"
+          })
+          found = queue.get(id)
+          rollback_trans()
+          query = SQL
+              select count(*)::integer as total from read_clients
+          query.execute()
+          query.next()
+          return {
+              job: found
+              clients: query.total
+          }
+      case "failedTransaction"
+          start_trans()
+          try
+              broken = SQL
+                  select missing_column from read_clients
+              broken.execute()
+          catch error
+              try
+                  queue.get(input.id)
+              catch rejected
+                  rollback_trans()
+                  return true
+          throw "Reads must reject a failed transaction"
+      else
+          throw "Unknown read test action"
+
+work(input)
+    context job
+    context token
+    start_trans()
+    query = SQL
+        insert into management_effects (job_id, user_id) values (:id, :userId)
+    query.id = job.id?
+    query.userId = token.get("userId")
+    query.execute()
+    if input.block == true
+        fs/writeFileSync(input.ready, "ready")
+        loop
+            busy = 1
+    commit_trans()
+    return {
+        userId: token.get("userId")
+        identity: token.get("identity")
+    }
