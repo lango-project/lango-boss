@@ -1,0 +1,17 @@
+export initialize()
+
+initialize()
+    clients = SQL
+        create table if not exists boss_demo_clients (
+            client_id text primary key, banned boolean not null default false,
+            can_submit boolean not null default true, registered_ip text, user_agent text,
+            window_started bigint not null default 0, submissions integer not null default 0
+        )
+    clients.execute()
+    reports = SQL
+        create table if not exists boss_demo_reports (
+            job_id text primary key, client_id text, profile text, message text not null,
+            created_at timestamptz not null default now()
+        )
+    reports.execute()
+    return null

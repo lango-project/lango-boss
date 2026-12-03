@@ -1,0 +1,4 @@
+<routes>
+    <job path="/reports/create" module="./dist/handlers.mjs" handler="createReport" queue="reports" policy="reports"/>
+    <job path="/operator" module="./dist/handlers.mjs" handler="operator" queue="operations" policy="boss.manage"/>
+</routes>

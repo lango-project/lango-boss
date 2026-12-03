@@ -2,9 +2,11 @@
 
 PostgreSQL-backed jobs and queues for Lango applications, built on pg-boss.
 
-This package is under development. Transaction-aware submission, worker execution with live authorization and retry, revision-controlled scheduling, retention cleanup, status/result reads, and audited job/queue/schedule management are implemented. HTTP-free execution uses Lango Server's Executor. Release packaging and broader failure-injection coverage are still in progress.
+This package is under development. Transaction-aware submission, worker execution with live authorization and retry, revision-controlled scheduling, retention cleanup, status/result reads, and audited job/queue/schedule management are implemented. HTTP-free execution uses Lango Server's Executor. A compiled reports example and compiler-free package checks are included; broader failure-injection and workload coverage remain separate hardening work.
 
 Requires Node.js 24 or later. Source and tests are written in Lango; generated JavaScript is emitted under `dist/`.
+
+Start with the [step-by-step guide](docs/guide.md), [API reference](docs/reference.md), or [working reports application](examples/reports/README.md).
 
 ## Configuration
 
@@ -103,15 +105,8 @@ LANGO_TEST_POSTGRES='postgresql://user@127.0.0.1/test_database' npm run test:pos
 
 It creates and removes uniquely named application schemas and checks real commit/rollback visibility through a separate database connection.
 
-This version requires the current Lango Server implementation with `readDatabaseConfiguration`, `readJobRoutes`, `withDatabase`, internal `<job>` support, `provideQueue`, and Executor authorization preflight/cancellation/per-attempt deadlines. The registry's existing 0.2.3 release does not contain these additions yet. Until the next Server release, build and install a local Server archive for development:
+This version requires Lango Server **0.2.4+**, including `Builder.loadDeployment()`, `withDatabase`, and HTTP-free execution/authorization hooks. Version 0.2.3 does not contain these additions.
 
-```sh
-cd ../lango-server
-npm run build
-npm pack --ignore-scripts --pack-destination /tmp
-cd ../lango-boss
-npm install /tmp/lango-project-lango-server-0.2.3.tgz --no-save --package-lock=false --ignore-scripts
-npm test
-```
+See [release preparation](docs/release.md) for local archive installation, `stage:server`, the production-only package smoke test, and publication order. The smoke test runs outside the checkout without the compiler or a `lango` executable and also validates the production lockfile with offline `npm ci`.
 
-Before publishing Boss, raise its Server dependency to the release containing these additions and regenerate the lockfile. No global npm link is required.
+Publish the tested Server archive before Boss; the lock integrity matches that exact artifact. Registry installation after publication is a separate verification step. No global npm link is required.

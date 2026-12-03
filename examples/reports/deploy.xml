@@ -1,0 +1,6 @@
+<deploy>
+    <http host="127.0.0.1" port="3000"/>
+    <database type="postgresql" connectionEnv="BOSS_DEMO_DATABASE_URL"/>
+    <workers workers="2"/>
+    <jwt keyEnv="BOSS_DEMO_JWT_KEY"/>
+</deploy>

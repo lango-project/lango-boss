@@ -1,0 +1,47 @@
+import js "node:fs" as fs
+import js "node:path" as path
+import js "node:crypto" as crypto
+import js "node:child_process" as children
+import js global process
+import js global RegExp
+import js global JSON
+
+export main(args)
+
+main(args)
+    if args.length != 1
+        throw "Usage: npm run stage:server -- /absolute/path/to/server.tgz"
+    archive = path/resolve(args[0])
+    manifest = fs/readFileSync("package.json", "utf8")
+    lock = fs/readFileSync("package-lock.json", "utf8")
+    try
+        children/execFileSync(process.execPath, [process.env.npm_execpath, "install", archive, "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], {
+            cwd: process.cwd()
+            stdio: "inherit"
+        })
+        installed = from_json(fs/readFileSync("node_modules/@lango-project/lango-server/package.json", "utf8"))
+        pattern = new RegExp("^[0-9]+\\.[0-9]+\\.[0-9]+$")
+        if !pattern.test(installed.version)
+            throw "Stage a stable Server version"
+        data = from_json(fs/readFileSync("package.json", "utf8"))
+        supplied = data.dependencies["@lango-project/lango-server"]
+        if !is_string(supplied) or !supplied.startsWith("file:") or path/resolve(supplied.slice(5)) != archive
+            throw "The archive must install @lango-project/lango-server"
+        locked = from_json(fs/readFileSync("package-lock.json", "utf8"))
+        range = "^${installed.version}"
+        data.dependencies["@lango-project/lango-server"] = range
+        root = locked.packages[""]
+        root.dependencies["@lango-project/lango-server"] = range
+        entry = locked.packages["node_modules/@lango-project/lango-server"]
+        entry.resolved = "https://registry.npmjs.org/@lango-project/lango-server/-/lango-server-${installed.version}.tgz"
+        hash = crypto/createHash("sha512")
+        hash.update(fs/readFileSync(archive))
+        entry.integrity = "sha512-${hash.digest("base64")}"
+        fs/writeFileSync("package.json", "${JSON/stringify(data, null, 2)}\n")
+        fs/writeFileSync("package-lock.json", "${JSON/stringify(locked, null, 2)}\n")
+        println("Staged Lango Server ${installed.version}; publish the exact tested archive before Boss")
+    catch error
+        fs/writeFileSync("package.json", manifest)
+        fs/writeFileSync("package-lock.json", lock)
+        throw error
+    return null

@@ -1,0 +1,471 @@
+import js "node:fs" as fs
+import js "node:path" as path
+import js "node:os" as os
+import js "node:crypto" as crypto
+import js "node:child_process" as children
+import js "pg" as pg
+import "../namespace"
+    schemaName(application)
+import js global process
+import js global Promise
+import js global Object
+import js global RegExp
+import js global Number
+import js global Date
+import js global URL
+import js global fetch
+import js global setTimeout
+import js global clearTimeout
+
+npm(args, directory)
+    command = [process.env.npm_execpath]
+    for args as arg
+        command.add(arg)
+    return children/execFileSync(process.execPath, command, {
+        cwd: directory
+        encoding: "utf8"
+        stdio: ["ignore", "pipe", "pipe"]
+        timeout: 120000
+    })
+
+prepare(directory)
+    root = process.cwd()
+    release = path/join(root, ".test-output", "release")
+    fs/mkdirSync(release, {
+        recursive: true
+    })
+    fs/writeFileSync(path/join(release, "release-manifest.json"), to_json({
+        verified: false
+    }))
+    serverArchive = process.env.LANGO_TEST_SERVER_PACKAGE
+    if serverArchive == null
+        throw "Set LANGO_TEST_SERVER_PACKAGE to the prepared Lango Server archive"
+    serverArchive = path/resolve(serverArchive)
+    hash = crypto/createHash("sha512")
+    hash.update(fs/readFileSync(serverArchive))
+    integrity = "sha512-${hash.digest("base64")}"
+    lock = from_json(fs/readFileSync("package-lock.json", "utf8"))
+    locked = lock.packages["node_modules/@lango-project/lango-server"]
+    assert locked.integrity == integrity
+    packed = from_json(npm(["pack", "--ignore-scripts", "--json", "--pack-destination", release], root))[0]
+    paths = []
+    for packed.files as item
+        paths.add(item.path)
+        assert !item.path.startsWith("src/test/")
+        assert !item.path.startsWith(".test-output/")
+    assert paths.includes("examples/reports/dist/app.mjs")
+    assert paths.includes("examples/reports/dist/handlers.mjs")
+    assert paths.includes("dist/management_transaction.mjs")
+    archive = path/join(release, packed.filename)
+    source = from_json(fs/readFileSync("examples/reports/package.json", "utf8"))
+    source.name = "@lango-example/packed-${crypto/randomUUID()}"
+    source.dependencies = {
+        "@lango-project/lango-boss": "file:${archive}"
+        "@lango-project/lango-server": "file:${serverArchive}"
+    }
+    source.devDependencies = {}
+    fs/writeFileSync(path/join(directory, "package.json"), to_json(source))
+    npm(["install", "--offline", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], directory)
+    installed = from_json(fs/readFileSync(path/join(directory, "node_modules/@lango-project/lango-server/package.json"), "utf8"))
+    assert installed.version == locked.version
+    tree = from_json(npm(["ls", "--all", "--omit=dev", "--json"], directory))
+    assert !to_json(tree).includes("@lango-project/lango-js")
+    assert !fs/existsSync(path/join(directory, "node_modules/.bin/lango"))
+    example = path/join(directory, "node_modules/@lango-project/lango-boss/examples/reports")
+    fs/cpSync(path/join(example, "dist"), path/join(directory, "dist"), {
+        recursive: true
+    })
+    fs/copyFileSync(path/join(example, "routes.xml"), path/join(directory, "routes.xml"))
+    lockCheck = path/join(directory, "lock-check")
+    fs/mkdirSync(lockCheck)
+    fs/copyFileSync(path/join(root, "package.json"), path/join(lockCheck, "package.json"))
+    fs/copyFileSync(path/join(root, "package-lock.json"), path/join(lockCheck, "package-lock.json"))
+    npm(["ci", "--offline", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], lockCheck)
+    assert !fs/existsSync(path/join(lockCheck, "node_modules/.bin/lango"))
+    nodeBin = path/join(directory, "runtime-bin")
+    fs/mkdirSync(nodeBin)
+    fs/symlinkSync(process.execPath, path/join(nodeBin, "node"))
+    connection = process.env.LANGO_TEST_POSTGRES
+    if connection == null
+        throw "Set LANGO_TEST_POSTGRES to an isolated PostgreSQL test database"
+    dataSchema = "demo_${crypto/randomUUID().replaceAll("-", "")}"
+    address = new URL(connection)
+    address.searchParams.set("options", "-c search_path=${dataSchema}")
+    bytes = crypto/randomBytes(32)
+    key = bytes.toString("hex")
+    env = Object/assign({}, process.env, {
+        PATH: "${nodeBin}:${path/join(directory, "node_modules/.bin")}"
+        NODE_PATH: ""
+        NODE_OPTIONS: ""
+        LANGO_VERBOSE: "0"
+        BOSS_DEMO_DATABASE_URL: address.toString()
+        BOSS_DEMO_JWT_KEY: key
+    })
+    xml = <deploy>
+        <http host="127.0.0.1" port="0"/>
+        <database type="postgresql" connectionEnv="BOSS_DEMO_DATABASE_URL"/>
+        <workers workers="2"/>
+        <jwt keyEnv="BOSS_DEMO_JWT_KEY"/>
+    </deploy>
+    fs/writeFileSync(path/join(directory, "deploy.xml"), "${xml}")
+    xml = <jobs identity="job_user" revision="1">
+        <job name="minute-report" path="/reports/create" cron="* * * * * *" precision="second" missed="once">
+            <data>{"message":"Scheduled report"}</data>
+        </job>
+    </jobs>
+    fs/writeFileSync(path/join(directory, "jobs.xml"), "${xml}")
+    fs/writeFileSync(path/join(release, "release-manifest.json"), to_json({
+        verified: false
+        serverVersion: locked.version
+        serverArchive: serverArchive
+        serverIntegrity: integrity
+        bossArchive: archive
+        bossIntegrity: packed.integrity
+    }))
+    return {
+        root: directory
+        schema: schemaName(source.name)
+        dataSchema: dataSchema
+        env: env
+        observer: new pg/Client({
+            connectionString: connection
+        })
+        http: null
+        worker: null
+        token: null
+        port: null
+        created: false
+        release: release
+    }
+
+command(app, args, key = false)
+    env = Object/assign({}, app.env)
+    if !key
+        env.BOSS_DEMO_JWT_KEY = ""
+    command = [path/join(app.root, "dist/app.mjs")]
+    for args as arg
+        command.add(arg)
+    return children/execFileSync(process.execPath, command, {
+        cwd: app.root
+        env: env
+        encoding: "utf8"
+        stdio: ["ignore", "pipe", "pipe"]
+        timeout: 15000
+    })
+
+operator(app, action, target = null)
+    args = ["operator", action]
+    if target != null
+        args.add(target)
+    output = command(app, args)
+    lines = output.trim().split("\n")
+    return from_json(lines[lines.length - 1])
+
+launch(app, worker = false)
+    file = process.execPath
+    args = [path/join(app.root, "dist/app.mjs"), "server"]
+    env = Object/assign({}, app.env)
+    marker = "Listening on"
+    if worker
+        file = path/join(app.root, "node_modules/.bin/lango-boss")
+        args = ["worker", app.root, "--identity-module", "./dist/handlers.mjs", "--identity-handler", "identity"]
+        env.BOSS_DEMO_JWT_KEY = ""
+        marker = "Lango Boss worker started"
+    child = children/spawn(file, args, {
+        cwd: app.root
+        env: env
+        stdio: ["ignore", "pipe", "pipe"]
+    })
+    ready = Promise/withResolvers()
+    exited = Promise/withResolvers()
+    state = {
+        child: child
+        stdout: ""
+        stderr: ""
+        ready: false
+        exited: exited.promise
+    }
+    child.stdout.on("data", (chunk)
+        capture state
+        capture ready
+        capture marker
+        state.stdout = "${state.stdout}${chunk}"
+        if state.stdout.includes(marker) and state.stdout.endsWith("\n")
+            state.ready = true
+            ready.resolve(state)
+    )
+    child.stderr.on("data", (chunk)
+        capture state
+        state.stderr = "${state.stderr}${chunk}"
+    )
+    child.once("error", (error)
+        capture ready
+        ready.reject(error)
+    )
+    child.once("exit", (code, signal)
+        capture state
+        capture ready
+        capture exited
+        if !state.ready
+            ready.reject("Packed process exited before startup: ${state.stderr}")
+        exited.resolve(code)
+    )
+    expire = ()
+        capture child
+        capture ready
+        child.kill("SIGKILL")
+        ready.reject("Packed process startup timed out")
+    timer = setTimeout(expire, 15000)
+    return chain ready.promise
+      finally
+        capture timer
+        clearTimeout(timer)
+
+stop(state)
+    if state == null
+        return Promise/resolve(null)
+    state.child.kill("SIGTERM")
+    expire = ()
+        capture state
+        state.child.kill("SIGKILL")
+    timer = setTimeout(expire, 10000)
+    return chain state.exited
+      then(code)
+        assert code == 0
+      finally
+        capture timer
+        clearTimeout(timer)
+
+rememberToken(app, res, authorization)
+    if authorization and res.headers.get("x-lango-token") != null
+        app.token = res.headers.get("x-lango-token")
+    return null
+
+call(app, endpoint, input, authorization = true)
+    headers = {
+        "content-type": "application/json"
+    }
+    if authorization and app.token != null
+        headers.Authorization = "Bearer ${app.token}"
+    return chain fetch("http://127.0.0.1:${app.port}/${endpoint}", {
+        method: "POST"
+        headers: headers
+        body: to_json(input)
+    })
+      then(res)
+        capture app
+        capture authorization
+        rememberToken(app, res, authorization)
+        return chain res.json()
+          then(body)
+            capture res
+            return {
+                status: res.status
+                body: body
+            }
+
+waitJob(app, id, state, deadline = null)
+    if deadline == null
+        deadline = Date/now() + 45000
+    return chain call(app, "status", {
+        jobId: id
+    })
+      then(result)
+        capture app
+        capture id
+        capture deadline
+        capture state
+        assert result.status == 200
+        if result.body != null and result.body.state == state
+            return result.body
+        if Date/now() > deadline
+            throw "Packed job ${id} did not reach ${state}: ${to_json(result.body)}; worker: ${app.worker.stderr}"
+        pending = new Promise((resolve)
+            setTimeout(resolve, 100)
+        )
+        return chain pending
+          then(ignored)
+            capture app
+            capture id
+            capture state
+            capture deadline
+            return waitJob(app, id, state, deadline)
+
+waitScheduled(app, deadline = null)
+    if deadline == null
+        deadline = Date/now() + 15000
+    return chain app.observer.query("select job_id from ${app.dataSchema}.boss_demo_reports where profile = 'job_user'")
+      then(result)
+        capture deadline
+        if result.rows.length > 0
+            return null
+        if Date/now() > deadline
+            throw "Packed scheduled report did not execute"
+        pending = new Promise((resolve)
+            setTimeout(resolve, 100)
+        )
+        return chain pending
+          then(ignored)
+            capture app
+            capture deadline
+            return waitScheduled(app, deadline)
+
+test "packed reports application runs HTTP worker and operator flows without a compiler"
+    directory = fs/mkdtempSync(path/join(os/tmpdir(), "lango-boss-package-"))
+    app = null
+    try
+        app = prepare(directory)
+    catch error
+        fs/rmSync(directory, {
+            recursive: true
+            force: true
+        })
+        throw error
+    return chain app.observer.connect()
+      then(ignored)
+        capture app
+        return app.observer.query("create schema ${app.dataSchema}")
+      then(ignored)
+        capture app
+        app.created = true
+        command(app, ["setup"])
+        return launch(app)
+      then(http)
+        capture app
+        app.http = http
+        pattern = new RegExp("Listening on [^\\n]+:([0-9]+)")
+        match = pattern.exec(http.stdout)
+        app.port = Number(match[1])
+        return call(app, "whoami", {})
+      then(result)
+        capture app
+        assert result.status == 200
+        app.clientId = result.body.clientId
+        assert is_string(app.clientId)
+        return call(app, "submit", {
+            message: "From a packed application"
+        })
+      then(result)
+        capture app
+        assert result.status == 200
+        app.jobId = result.body.jobId
+        return launch(app, true)
+      then(worker)
+        capture app
+        app.worker = worker
+        return waitJob(app, app.jobId, "completed")
+      then(result)
+        capture app
+        assert result.resultAvailable
+        assert result.result.clientId == app.clientId
+        assert result.result.message == "From a packed application"
+        return call(app, "status", {
+            jobId: app.jobId
+        }, false)
+      then(result)
+        capture app
+        assert result.status == 200
+        assert result.body == null
+        return call(app, "submit", {
+            message: "Retry me"
+            failOnce: true
+        })
+      then(result)
+        capture app
+        app.retryId = result.body.jobId
+        return waitJob(app, app.retryId, "failed")
+      then(result)
+        capture app
+        assert result.error.code == "DemoFailure"
+        retried = operator(app, "retry", app.retryId)
+        assert retried.changed
+        return waitJob(app, app.retryId, "completed")
+      then(result)
+        capture app
+        assert result.result.clientId == app.clientId
+        queues = operator(app, "queues")
+        assert queues.items.length == 2
+        return waitScheduled(app)
+      then(ignored)
+        capture app
+        paused = operator(app, "pauseSchedule", "minute-report")
+        assert paused.paused
+        schedules = operator(app, "schedules")
+        first = schedules.items[0]
+        assert first.paused and !first.effectiveEnabled
+        resumed = operator(app, "resumeSchedule", "minute-report")
+        assert resumed.effectiveEnabled
+        pausedQueue = operator(app, "pauseQueue", "reports")
+        assert pausedQueue.paused
+        return call(app, "submit", {
+            message: "Queued while paused"
+        })
+      then(result)
+        capture app
+        assert result.status == 200
+        app.queuedId = result.body.jobId
+        cancelled = operator(app, "cancel", app.queuedId)
+        assert cancelled.changed and !cancelled.cancellationRequested
+        resumedQueue = operator(app, "resumeQueue", "reports")
+        assert !resumedQueue.paused
+        return waitJob(app, app.queuedId, "cancelled")
+      then(result)
+        capture app
+        return call(app, "submit", {
+            message: "Over quota"
+        })
+      then(result)
+        capture app
+        assert result.status == 429
+        return call(app, "operator", {})
+      then(result)
+        capture app
+        assert result.status == 404
+        return app.observer.query("select actor, action from ${app.schema}.lango_management_audit where action = 'retry'")
+      then(result)
+        capture app
+        row = result.rows[0]
+        assert row.actor.identity == "operator"
+        assert !("clientId" in row.actor)
+        return app.observer.query("select count(*)::integer as total from ${app.dataSchema}.boss_demo_reports where job_id = $1", [app.retryId])
+      then(result)
+        capture app
+        row = result.rows[0]
+        assert row.total == 1
+        return app.observer.query("update ${app.dataSchema}.boss_demo_clients set banned = true where client_id = $1", [app.clientId])
+      then(ignored)
+        capture app
+        return call(app, "status", {
+            jobId: app.jobId
+        })
+      then(result)
+        assert result.status == 403
+      finally
+        capture app
+        return stop(app.worker)
+      finally
+        capture app
+        return stop(app.http)
+      finally
+        capture app
+        if app.created
+            return app.observer.query("drop schema if exists ${app.schema} cascade; drop schema if exists ${app.dataSchema} cascade")
+        return null
+      finally
+        capture app
+        return app.observer.end()
+      finally
+        capture directory
+        capture fs
+        fs/rmSync(directory, {
+            recursive: true
+            force: true
+        })
+      then(ignored)
+        capture app
+        capture fs
+        capture path
+        file = path/join(app.release, "release-manifest.json")
+        manifest = from_json(fs/readFileSync(file, "utf8"))
+        manifest.verified = true
+        fs/writeFileSync(file, to_json(manifest))

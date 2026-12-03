@@ -1,0 +1,133 @@
+import js "@lango-project/lango-boss" as boss
+import js "@lango-project/lango-server" as server
+import js "node:path" as path
+import js "node:crypto" as crypto
+import js global process
+import "./setup"
+    initialize()
+
+export main(args)
+
+main(args)
+    directory = process.cwd()
+    if args.length == 1 and args[0] == "setup"
+        return server/withDatabase(directory, initialize)
+    if args.length == 1 and args[0] == "server"
+        return serve(directory)
+    if args.length >= 2 and args[0] == "operator"
+        return operate(directory, args)
+    throw "Usage: node dist/app.mjs setup|server|operator <action> [target]"
+
+serve(directory)
+    producer = new boss/Boss(directory)
+    state = {
+        http: null
+        stopping: false
+    }
+    stop = ()
+        capture state
+        if state.stopping
+            return null
+        state.stopping = true
+        return chain state.http.close()
+          finally
+            capture producer
+            return producer.close()
+          catch(error)
+            process.stderr.write("Report server shutdown failed: ${error}\n")
+            process.exitCode = 1
+    return chain producer.start()
+      then(ignored)
+        capture producer
+        capture state
+        capture directory
+        builder = new server/Builder(directory)
+        builder.loadDeployment()
+        builder.addMiddleware("client", {
+            module: "./dist/handlers.mjs"
+            handler: "guard"
+        })
+        builder.event({
+            name: "register"
+            module: "./dist/handlers.mjs"
+            handler: "register"
+        })
+        for ["submit", "status", "whoami"] as handler
+            builder.endpoint({
+                path: "/${handler}"
+                module: "./dist/handlers.mjs"
+                handler: handler
+                policy: "anonymous"
+                middleware: "client"
+            })
+        producer.configure(builder)
+        state.http = builder.build()
+        return state.http.start()
+      then(address)
+        capture stop
+        println("Listening on ${address.address}:${address.port}")
+        process.once("SIGTERM", stop)
+        process.once("SIGINT", stop)
+      catch(error)
+        capture producer
+        return chain producer.close()
+          finally
+            capture state
+            if state.http != null
+                return state.http.close()
+            return null
+          finally
+            capture error
+            throw error
+
+operate(directory, args)
+    action = args[1]
+    read = ["jobs", "queues", "schedules"]
+    changes = ["job", "retry", "cancel", "pauseQueue", "resumeQueue", "pauseSchedule", "resumeSchedule"]
+    if (!read.includes(action) and !changes.includes(action)) or args.length > 3
+        throw "Unknown operator action"
+    if changes.includes(action) and args.length != 3
+        throw "Operator action requires a target"
+    producer = new boss/Boss(directory)
+    state = {
+        executor: null
+    }
+    return chain producer.start()
+      then(ignored)
+        capture producer
+        capture state
+        state.executor = producer.executor({
+            identity: {
+                module: "./dist/handlers.mjs"
+                handler: "identity"
+            }
+            workers: 1
+        })
+        return state.executor.start()
+      then(ignored)
+        capture state
+        capture args
+        capture action
+        capture crypto
+        return state.executor.execute({
+            id: "operator:${crypto/randomUUID()}"
+            path: "/operator"
+            input: {
+                action: action
+                target: args[2]
+            }
+            source: {
+                kind: "system"
+                identity: "operator"
+            }
+        })
+      then(result)
+        println(to_json(result))
+      finally
+        capture state
+        if state.executor != null
+            return state.executor.close()
+        return null
+      finally
+        capture producer
+        return producer.close()

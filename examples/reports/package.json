@@ -1,0 +1,23 @@
+{
+  "name": "@lango-example/boss-reports",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/handlers.mjs"
+  },
+  "scripts": {
+    "build": "lango build app.lango --out dist/app.mjs --executable && lango build handlers.lango --out dist/handlers.mjs",
+    "setup": "node dist/app.mjs setup",
+    "start": "node dist/app.mjs server",
+    "worker": "lango-boss worker . --identity-module ./dist/handlers.mjs --identity-handler identity",
+    "operator": "node dist/app.mjs operator"
+  },
+  "dependencies": {
+    "@lango-project/lango-boss": "^0.1.0",
+    "@lango-project/lango-server": "^0.2.4"
+  },
+  "devDependencies": {
+    "@lango-project/lango-js": "^0.1.18"
+  }
+}

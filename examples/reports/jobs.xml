@@ -1,0 +1,5 @@
+<jobs identity="job_user" revision="1" timeZone="UTC">
+    <job name="minute-report" path="/reports/create" cron="* * * * *" missed="once">
+        <data>{"message":"Scheduled report"}</data>
+    </job>
+</jobs>

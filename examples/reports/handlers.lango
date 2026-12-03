@@ -1,0 +1,153 @@
+import js "@lango-project/lango-boss" as boss
+import js global Date
+
+export register(input)
+export guard(handler, path, input, represent = null)
+export submit(input)
+export status(input)
+export whoami(input)
+export identity(input)
+export createReport(input)
+export operator(input)
+
+register(input)
+    context token
+    row = SQL
+        insert into boss_demo_clients (client_id, registered_ip, user_agent)
+        values (:id, :ip, :agent) on conflict do nothing
+    row.id = token.clientId?
+    row.ip = input.ip
+    row.agent = input.userAgent
+    row.execute()
+    token.addPolicy("reports")
+    return null
+
+client(id)
+    query = SQL
+        select banned, can_submit from boss_demo_clients where client_id = :id
+    query.id = id
+    query.execute()
+    return query.next() and !query.banned and query.can_submit
+
+guard(handler, path, input, represent = null)
+    context token
+    context response
+    if !client(token.clientId?)
+        response.reject(403, "ClientRejected")
+    return handler(input)
+
+whoami(input)
+    context token
+    return {
+        clientId: token.clientId?
+    }
+
+submit(input)
+    context response
+    context token
+    context queue
+    if !is_string(input.message) or input.message.length == 0 or input.message.length > 200
+        response.reject(400, "InvalidMessage")
+    if input.failOnce != null and !is_bool(input.failOnce)
+        response.reject(400, "InvalidFailOnce")
+    start_trans()
+    now = Date/now()
+    quota = SQL
+        update boss_demo_clients set
+            submissions = case when window_started <= :cutoff then 1 else submissions + 1 end,
+            window_started = case when window_started <= :cutoff then :now else window_started end
+        where client_id = :id returning submissions
+    quota.id = token.clientId?
+    quota.now = now
+    quota.cutoff = now - 60000
+    quota.execute()
+    quota.next()
+    if quota.submissions > 3
+        rollback_trans()
+        response.reject(429, "SubmissionLimit")
+    id = queue.send("/reports/create", {
+        message: input.message
+        failOnce: input.failOnce == true
+    })
+    commit_trans()
+    return {
+        jobId: id
+    }
+
+status(input)
+    context queue
+    return queue.get(input.jobId)
+
+identity(input)
+    source = input.source
+    if source.kind == "system"
+        switch source.identity
+          case "job_user"
+              return {
+                  identity: "job_user"
+                  policies: ["reports"]
+              }
+          case "operator"
+              return {
+                  identity: "operator"
+                  policies: ["boss.manage"]
+              }
+        return null
+    if source.userId != null or source.grantId != null or !client(source.clientId)
+        return null
+    return {
+        clientId: source.clientId
+        policies: ["reports"]
+    }
+
+createReport(input)
+    context job
+    context token
+    if input.failOnce == true and job.attempt? == 1
+        job.reject("DemoFailure")
+    start_trans()
+    insert = SQL
+        insert into boss_demo_reports (job_id, client_id, profile, message)
+        values (:id, :client, :profile, :message) on conflict (job_id) do nothing
+    insert.id = job.id?
+    insert.client = token.clientId?
+    insert.profile = token.get("identity")
+    insert.message = input.message
+    insert.execute()
+    row = SQL
+        select message, client_id, profile from boss_demo_reports where job_id = :id
+    row.id = job.id?
+    row.execute()
+    row.next()
+    result = {
+        message: row.message
+        clientId: row.client_id
+        profile: row.profile
+    }
+    commit_trans()
+    return result
+
+operator(input)
+    switch input.action
+      case "jobs"
+          return boss/jobs(input.options)
+      case "job"
+          return boss/job(input.target)
+      case "retry"
+          return boss/retry(input.target)
+      case "cancel"
+          return boss/cancel(input.target)
+      case "queues"
+          return boss/queues()
+      case "schedules"
+          return boss/schedules()
+      case "pauseQueue"
+          return boss/pauseQueue(input.target)
+      case "resumeQueue"
+          return boss/resumeQueue(input.target)
+      case "pauseSchedule"
+          return boss/pauseSchedule(input.target)
+      case "resumeSchedule"
+          return boss/resumeSchedule(input.target)
+      else
+          throw "Unknown operator action"
