@@ -18,6 +18,6 @@
     "@lango-project/lango-server": "^0.2.4"
   },
   "devDependencies": {
-    "@lango-project/lango-js": "^0.1.18"
+    "@lango-project/lango-js": "^0.2.0"
   }
 }

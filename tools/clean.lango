@@ -3,8 +3,9 @@ import js "node:fs" as fs
 export main(args)
 
 main(args)
-    fs/rmSync("dist", {
-        recursive: true
-        force: true
-    })
+    for ["dist", "examples/reports/dist"] as directory
+        fs/rmSync(directory, {
+            recursive: true
+            force: true
+        })
     return null

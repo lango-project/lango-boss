@@ -1,0 +1,24 @@
+{
+  "groups": [
+    {
+      "sourceRoot": "src",
+      "outDir": "dist",
+      "entries": [
+        "library.lango",
+        "queue.lango",
+        "transaction.lango",
+        "schedule_transaction.lango",
+        "management_transaction.lango",
+        { "input": "cli.lango", "executable": true }
+      ]
+    },
+    {
+      "sourceRoot": "examples/reports",
+      "outDir": "examples/reports/dist",
+      "entries": [
+        { "input": "app.lango", "executable": true },
+        "handlers.lango"
+      ]
+    }
+  ]
+}

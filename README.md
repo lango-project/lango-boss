@@ -6,6 +6,13 @@ This package is under development. Transaction-aware submission, worker executio
 
 Requires Node.js 24 or later. Source and tests are written in Lango; generated JavaScript is emitted under `dist/`.
 
+`npm run build` preserves existing output for incremental compilation.
+`lango.build.json` compiles the library, transaction entry points, CLI and reports
+example in one compiler process, sharing modules within each output group.
+`npm run clean` removes `dist/` and `examples/reports/dist/`;
+`npm run build:clean` cleans and rebuilds them. `npm pack` and `npm publish`
+automatically use the clean build to exclude obsolete generated modules.
+
 Start with the [step-by-step guide](docs/guide.md), [API reference](docs/reference.md), or [working reports application](examples/reports/README.md).
 
 ## Configuration
